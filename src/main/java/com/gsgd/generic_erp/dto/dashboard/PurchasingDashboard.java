@@ -1,13 +1,14 @@
 package com.gsgd.generic_erp.dto.dashboard;
 
-import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
 /**
  * Numbers for the purchasing dashboard. A purchasing manager
  * ({@code data.purchaseOrder.all}) sees everyone's work and the per-purchaser
- * table; a purchaser sees only their own orders, tasks and exceptions.
+ * table; a purchaser sees only their own orders and exceptions. Placement
+ * tasks are not assigned to purchasers, so their counts always cover the whole
+ * department.
  *
  * @param allPurchasers true when the numbers cover every purchaser
  */
@@ -17,11 +18,9 @@ public record PurchasingDashboard(
         Placement placement,
         FollowUps followUps,
         Exceptions exceptions,
-        List<PurchaserRow> byPurchaser,
-        List<FollowUpRow> dueFollowUps,
-        List<PmcDashboard.PlacementRow> openPlacements) {
+        List<PurchaserRow> byPurchaser) {
 
-    public record Placement(long open, long overdue, long dueSoon, long unassigned) {
+    public record Placement(long open, long overdue, long dueSoon) {
     }
 
     /**
@@ -36,10 +35,6 @@ public record PurchasingDashboard(
     }
 
     public record PurchaserRow(Long purchaserId, String name, long activeOrders, long followUpsDueToday,
-            long missedLast7Days, long openPlacements, long overduePlacements, long openExceptions) {
-    }
-
-    public record FollowUpRow(Long purchaseOrderId, String poNo, String supplierName, String stage, int seq,
-            LocalDate windowEnd, long daysLeft) {
+            long missedLast7Days, long openExceptions) {
     }
 }

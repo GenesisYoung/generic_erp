@@ -36,7 +36,7 @@ public record PmcDashboard(
      * @param onTimeRate done tasks of the last 30 days closed by their deadline,
      *                   0..1; null when none were done
      */
-    public record Placement(long open, long overdue, long dueSoon, long unassigned, long doneLast30Days,
+    public record Placement(long open, long overdue, long dueSoon, long doneLast30Days,
             Double onTimeRate) {
     }
 
@@ -45,7 +45,7 @@ public record PmcDashboard(
             long reportedLast7Days) {
     }
 
-    public record PlacementRow(Long id, String orderNo, LocalDateTime deadlineAt, String assigneeName) {
+    public record PlacementRow(Long id, String orderNo, LocalDateTime deadlineAt) {
     }
 
     public record ExceptionRow(Long id, String exceptionNo, String poNo, String supplierName, String category,

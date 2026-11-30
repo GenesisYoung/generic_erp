@@ -28,7 +28,6 @@ import org.springframework.transaction.annotation.Transactional;
 import com.gsgd.generic_erp.configuration.i18n.I18n;
 import com.gsgd.generic_erp.configuration.i18n.LocalizedText;
 import com.gsgd.generic_erp.dto.purchase.PlacementTaskView;
-import com.gsgd.generic_erp.entity.auth.User;
 import com.gsgd.generic_erp.entity.customer.CustomerOrder;
 import com.gsgd.generic_erp.entity.customer.PoCustomerLink;
 import com.gsgd.generic_erp.entity.purchase.PlacementTask;
@@ -41,11 +40,9 @@ import com.gsgd.generic_erp.pmc.AuditJson;
 import com.gsgd.generic_erp.pmc.AuditTaskEntity;
 import com.gsgd.generic_erp.pmc.AuditTaskRepository;
 import com.gsgd.generic_erp.pmc.AuditTypes;
-import com.gsgd.generic_erp.repository.auth.UserRepository;
 import com.gsgd.generic_erp.repository.customer.CustomerOrderRepository;
 import com.gsgd.generic_erp.repository.customer.PoCustomerLinkRepository;
 import com.gsgd.generic_erp.repository.purchase.PlacementTaskRepository;
-import com.gsgd.generic_erp.service.auth.DepartmentPeers;
 import com.gsgd.generic_erp.service.notification.NotificationRecipientResolver;
 import com.gsgd.generic_erp.service.notification.NotificationRequestedEvent;
 import com.gsgd.generic_erp.service.purchase.legacy.LegacyErpProperties;
@@ -70,14 +67,16 @@ import lombok.RequiredArgsConstructor;
  * behaviour before 2026-11-24): every order audit round that is
  * VERIFIED gets one row. Result PASS makes an OPEN task with a deadline of
  * verification time + {@code deadline-days}, and tells the purchasing
- * department, whose members take it or give it to a colleague. Any other result, or a later round of an order that
+ * department. Any other result, or a later round of an order that
  * already has a task, is stored as SKIPPED so it is not checked again.</li>
  * <li>{@link #closeLinked()}: an OPEN task closes at the first purchase order
  * that the old ERP links to its customer order (decided 2026-11-20).</li>
  * <li>{@link #remindAndEscalate()}: one "due soon" reminder
- * {@code remind-hours} before the deadline, and one overdue alert to the
- * assignee and the purchasing department.</li>
+ * {@code remind-hours} before the deadline, and one overdue alert, both to
+ * the purchasing department.</li>
  * </ol>
+ * Tasks are not assigned to a purchaser here (removed 2026-11-30): purchase
+ * orders get their purchaser in the old ERP, and the PO sync reads it.
  */
 @Service
 @RequiredArgsConstructor
@@ -96,9 +95,7 @@ public class PlacementTaskService {
     private final AuditJson auditJson;
     private final PoCustomerLinkRepository linkRepository;
     private final CustomerOrderRepository customerOrderRepository;
-    private final UserRepository userRepository;
     private final NotificationRecipientResolver recipientResolver;
-    private final DepartmentPeers departmentPeers;
     private final ApplicationEventPublisher events;
     private final Clock clock;
     /** Present only when the old ERP is connected (erp.legacy.enabled=true). */
@@ -363,25 +360,18 @@ public class PlacementTaskService {
         List<PlacementTask> dueSoon = taskRepository.findDueSoonNotReminded(now, now.plusHours(remindHours));
         for (PlacementTask t : dueSoon) {
             t.setRemindedAt(now);
-            Set<Long> to = t.getAssigneeId() != null ? Set.of(t.getAssigneeId()) : department();
             publish(NotificationType.PO_PLACEMENT_DUE, NotifactionPriority.HIGH,
                     LocalizedText.of("placement.notify.dueTitle", t.getOrderNo()),
                     LocalizedText.of("placement.notify.dueContent", t.getOrderNo(), stamp(t.getDeadlineAt())),
-                    t.getId(), to);
+                    t.getId(), department());
         }
         List<PlacementTask> overdue = taskRepository.findOverdueNotNotified(now);
         for (PlacementTask t : overdue) {
             t.setOverdueNotifiedAt(now);
-            Set<Long> to = new java.util.LinkedHashSet<>(department());
-            if (t.getAssigneeId() != null) {
-                to.add(t.getAssigneeId());
-            }
             publish(NotificationType.PO_PLACEMENT_DUE, NotifactionPriority.ERGENT,
                     LocalizedText.of("placement.notify.overdueTitle", t.getOrderNo()),
-                    LocalizedText.of("placement.notify.overdueContent", t.getOrderNo(), stamp(t.getDeadlineAt()),
-                            t.getAssigneeId() == null ? LocalizedText.of("placement.notify.unassigned")
-                                    : LocalizedText.of("placement.notify.assignedTo", name(t.getAssigneeId()))),
-                    t.getId(), to);
+                    LocalizedText.of("placement.notify.overdueContent", t.getOrderNo(), stamp(t.getDeadlineAt())),
+                    t.getId(), department());
         }
         taskRepository.saveAll(dueSoon);
         taskRepository.saveAll(overdue);
@@ -391,39 +381,13 @@ public class PlacementTaskService {
     // ----- user actions -------------------------------------------------------
 
     /**
-     * Gives the task to the caller or to another member of the caller's
-     * department (re-assigning is allowed the same way).
-     */
-    @Transactional
-    public PlacementTaskView assign(Long taskId, Long assigneeId, Long callerId) {
-        PlacementTask t = openTask(taskId);
-        if (assigneeId == null || !assignable(callerId).containsKey(assigneeId)) {
-            throw new PlacementException(400, I18n.t("placement.error.notInDepartment"));
-        }
-        t.setAssigneeId(assigneeId);
-        t.setAssignedBy(callerId);
-        t.setAssignedAt(LocalDateTime.now(clock));
-        taskRepository.save(t);
-        publish(NotificationType.PO_PLACEMENT_DUE, NotifactionPriority.HIGH,
-                LocalizedText.of("placement.notify.assignedTitle", t.getOrderNo()),
-                LocalizedText.of("placement.notify.assignedContent", t.getOrderNo(), stamp(t.getDeadlineAt())),
-                t.getId(), Set.of(assigneeId));
-        return views(List.of(t)).get(0);
-    }
-
-    /**
      * Closes the task with a PO number typed by hand, for when the old ERP link
-     * is missing (about 15% of PO lines have none). Allowed for the assignee and
-     * the members of the assignee's department, for anyone in the department
-     * while the task has no assignee, and for holders of
-     * {@code data.purchaseOrder.all}.
+     * is missing (about 15% of PO lines have none). Allowed for everyone with
+     * {@code menu.purchaseOrder.update} (checked by the controller).
      */
     @Transactional
-    public PlacementTaskView completeManually(Long taskId, String poNo, Long userId, boolean all) {
+    public PlacementTaskView completeManually(Long taskId, String poNo, Long userId) {
         PlacementTask t = openTask(taskId);
-        if (!all && t.getAssigneeId() != null && !departmentPeers.of(userId).contains(t.getAssigneeId())) {
-            throw new PlacementException(403, I18n.t("placement.error.notYours"));
-        }
         String po = poNo == null ? "" : poNo.strip();
         if (po.isEmpty() || po.length() > 50) {
             throw new PlacementException(400, I18n.t("placement.error.poNoRequired"));
@@ -439,52 +403,30 @@ public class PlacementTaskService {
 
     // ----- reads --------------------------------------------------------------
 
-    /**
-     * Holders of {@code data.purchaseOrder.all} see every task; everyone else
-     * sees the tasks of their department (assigned to them or a colleague) and
-     * the tasks nobody has taken yet.
-     */
+    /** Every task of the section, for everyone who can read purchase orders. */
     @Transactional(readOnly = true)
-    public Page<PlacementTaskView> list(Long userId, boolean all, boolean openOnly, PlacementOrderType type,
-            Pageable pageable) {
+    public Page<PlacementTaskView> list(boolean openOnly, PlacementOrderType type, Pageable pageable) {
         List<PlacementTaskStatus> statuses = openOnly ? OPEN_ONLY : OPEN_AND_DONE;
         // OTHER tasks (neither prefix) are listed with the production orders.
         List<PlacementOrderType> types = type == null ? List.of(PlacementOrderType.values())
                 : type == PlacementOrderType.SAMPLE ? List.of(PlacementOrderType.SAMPLE)
                         : List.of(PlacementOrderType.PRODUCTION, PlacementOrderType.OTHER);
-        Page<PlacementTask> page = all ? taskRepository.findByStatusInAndOrderTypeIn(statuses, types, pageable)
-                : taskRepository.findForDepartment(departmentPeers.of(userId), statuses, types, pageable);
+        Page<PlacementTask> page = taskRepository.findByStatusInAndOrderTypeIn(statuses, types, pageable);
         List<PlacementTaskView> views = views(page.getContent());
         return page.map(t -> views.get(page.getContent().indexOf(t)));
     }
 
-    /** Open tasks per section (SAMPLE, PRODUCTION; OTHER counts as PRODUCTION) that the caller can see. */
+    /** Open tasks per section (SAMPLE, PRODUCTION; OTHER counts as PRODUCTION). */
     @Transactional(readOnly = true)
-    public Map<PlacementOrderType, Long> openCounts(Long userId, boolean all) {
+    public Map<PlacementOrderType, Long> openCounts() {
         Map<PlacementOrderType, Long> out = new EnumMap<>(PlacementOrderType.class);
         out.put(PlacementOrderType.PRODUCTION, 0L);
         out.put(PlacementOrderType.SAMPLE, 0L);
-        Set<Long> peers = all ? Set.of(-1L) : departmentPeers.of(userId);
-        for (Object[] r : taskRepository.countOpenByOrderType(all, peers.isEmpty() ? Set.of(-1L) : peers)) {
+        for (Object[] r : taskRepository.countOpenByOrderType()) {
             PlacementOrderType t = r[0] == PlacementOrderType.SAMPLE ? PlacementOrderType.SAMPLE
                     : PlacementOrderType.PRODUCTION;
             out.merge(t, (Long) r[1], Long::sum);
         }
-        return out;
-    }
-
-    /**
-     * Users the caller can give a task to (themselves and the active members of
-     * their departments), id -> display name.
-     */
-    @Transactional(readOnly = true)
-    public Map<Long, String> assignable(Long callerId) {
-        Set<Long> ids = departmentPeers.of(callerId);
-        Map<Long, String> out = new LinkedHashMap<>();
-        userRepository.findAllById(ids).stream()
-                .filter(u -> Boolean.TRUE.equals(u.getStatus()))
-                .sorted(Comparator.comparing(PlacementTaskService::displayName))
-                .forEach(u -> out.put(u.getId(), displayName(u)));
         return out;
     }
 
@@ -496,10 +438,6 @@ public class PlacementTaskService {
         Map<String, List<PoCustomerLink>> links = linksByOrder(orderNos);
         Map<String, CustomerOrder> orders = customerOrderRepository.findByOrderNoIn(orderNos).stream()
                 .collect(Collectors.toMap(CustomerOrder::getOrderNo, o -> o, (a, b) -> a));
-        Map<Long, String> names = new LinkedHashMap<>();
-        userRepository.findAllById(tasks.stream().map(PlacementTask::getAssigneeId)
-                .filter(java.util.Objects::nonNull).distinct().toList())
-                .forEach(u -> names.put(u.getId(), displayName(u)));
         LocalDateTime now = LocalDateTime.now(clock);
         List<PlacementTaskView> out = new ArrayList<>();
         for (PlacementTask t : tasks) {
@@ -513,8 +451,7 @@ public class PlacementTaskService {
                     o == null ? null : o.getCustomerName(),
                     t.getAuditRound(), t.getAuditVerifiedAt(),
                     t.getStartedAt() == null ? t.getAuditVerifiedAt() : t.getStartedAt(), t.getDeadlineAt(),
-                    Duration.between(now, t.getDeadlineAt()).toHours(), t.getStatus(), t.getAssigneeId(),
-                    names.get(t.getAssigneeId()), t.getAssignedAt(), t.getDoneAt(), t.getDoneSource(),
+                    Duration.between(now, t.getDeadlineAt()).toHours(), t.getStatus(), t.getDoneAt(), t.getDoneSource(),
                     t.getDonePoNo(),
                     l.stream().map(PoCustomerLink::getPoNo).distinct().sorted().toList(),
                     (int) l.stream().map(PoCustomerLink::getCustomerLineLegacyId).distinct().count(),
@@ -577,14 +514,6 @@ public class PlacementTaskService {
             events.publishEvent(NotificationRequestedEvent.localized(type, priority, title, content, BIZ_TYPE,
                     bizId, to));
         }
-    }
-
-    private String name(Long userId) {
-        return userRepository.findById(userId).map(PlacementTaskService::displayName).orElse(String.valueOf(userId));
-    }
-
-    private static String displayName(User u) {
-        return u.getDisplayName() == null || u.getDisplayName().isBlank() ? u.getUsername() : u.getDisplayName();
     }
 
     /** "2026-11-22 14:30": language-neutral, so it can be stored as an argument. */

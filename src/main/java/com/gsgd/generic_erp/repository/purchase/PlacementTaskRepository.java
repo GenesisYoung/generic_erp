@@ -61,25 +61,11 @@ public interface PlacementTaskRepository extends JpaRepository<PlacementTask, Lo
     Page<PlacementTask> findByStatusInAndOrderTypeIn(Collection<PlacementTaskStatus> statuses,
             Collection<PlacementOrderType> orderTypes, Pageable pageable);
 
-    /** Tasks of the given order types assigned to one of the given users, or to nobody yet. */
-    @Query("""
-            select t from PlacementTask t
-            where t.status in :statuses and t.orderType in :orderTypes
-              and (t.assigneeId is null or t.assigneeId in :userIds)
-            """)
-    Page<PlacementTask> findForDepartment(@Param("userIds") Collection<Long> userIds,
-            @Param("statuses") Collection<PlacementTaskStatus> statuses,
-            @Param("orderTypes") Collection<PlacementOrderType> orderTypes, Pageable pageable);
-
     /** Open tasks per order type (for the section badges). */
     @Query("""
             select t.orderType, count(t) from PlacementTask t
             where t.status = com.gsgd.generic_erp.enums.PlacementTaskStatus.OPEN
-              and (:all = true or t.assigneeId is null or t.assigneeId in :userIds)
             group by t.orderType
             """)
-    List<Object[]> countOpenByOrderType(@Param("all") boolean all, @Param("userIds") Collection<Long> userIds);
-
-    Page<PlacementTask> findByAssigneeIdAndStatusIn(Long assigneeId, Collection<PlacementTaskStatus> statuses,
-            Pageable pageable);
+    List<Object[]> countOpenByOrderType();
 }

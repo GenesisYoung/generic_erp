@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyIterable;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -18,7 +17,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -44,7 +42,6 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 
 import com.gsgd.generic_erp.dto.purchase.PlacementTaskView;
-import com.gsgd.generic_erp.entity.auth.User;
 import com.gsgd.generic_erp.entity.customer.CustomerOrder;
 import com.gsgd.generic_erp.entity.customer.PoCustomerLink;
 import com.gsgd.generic_erp.entity.purchase.PlacementTask;
@@ -56,11 +53,9 @@ import com.gsgd.generic_erp.enums.PlacementTaskStatus;
 import com.gsgd.generic_erp.pmc.AuditJson;
 import com.gsgd.generic_erp.pmc.AuditTaskEntity;
 import com.gsgd.generic_erp.pmc.AuditTaskRepository;
-import com.gsgd.generic_erp.repository.auth.UserRepository;
 import com.gsgd.generic_erp.repository.customer.CustomerOrderRepository;
 import com.gsgd.generic_erp.repository.customer.PoCustomerLinkRepository;
 import com.gsgd.generic_erp.repository.purchase.PlacementTaskRepository;
-import com.gsgd.generic_erp.service.auth.DepartmentPeers;
 import com.gsgd.generic_erp.service.notification.NotificationRecipientResolver;
 import com.gsgd.generic_erp.service.notification.NotificationRequestedEvent;
 import com.gsgd.generic_erp.service.purchase.PlacementTaskService.PlacementException;
@@ -70,7 +65,7 @@ import com.gsgd.generic_erp.service.purchase.legacy.LegacyPlacementSourceRow;
 /**
  * Placement tasks against a real (H2) database: created from VERIFIED audits
  * (no old-ERP queries) or from unconfirmed purchase applications / plans,
- * assigned, closed by a linked PO, a confirmation or by hand, reminded and
+ * closed by a linked PO, a confirmation or by hand, reminded and
  * escalated.
  */
 @SpringJUnitConfig(PlacementTaskIntegrationTest.Config.class)
@@ -78,9 +73,7 @@ class PlacementTaskIntegrationTest {
 
     static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     static final long COLLEAGUE = 50L; // purchasing department member, no user row
-    static final long WANG = 7L; // active purchaser
-    static final long LI = 8L; // purchaser account switched off
-    static final long OTHER = 9L;
+    static final long WANG = 7L; // purchaser
 
     /** A clock the tests can move forward. */
     static class MovableClock extends Clock {
@@ -183,33 +176,6 @@ class PlacementTaskIntegrationTest {
             when(r.usersWithRoles(List.of(PlacementTaskService.PURCHASER_ROLE))).thenReturn(Set.of(COLLEAGUE));
             return r;
         }
-
-        /** COLLEAGUE, WANG and LI share the purchasing department; OTHER is elsewhere. */
-        @Bean
-        DepartmentPeers departmentPeers() {
-            DepartmentPeers p = mock(DepartmentPeers.class);
-            Set<Long> purchasing = Set.of(COLLEAGUE, WANG, LI);
-            when(p.of(any())).thenAnswer(inv -> purchasing.contains(inv.getArgument(0)) ? purchasing
-                    : Set.of((Long) inv.getArgument(0)));
-            return p;
-        }
-
-        @Bean
-        UserRepository userRepository() {
-            User wang = User.builder().id(WANG).username("wang").displayName("王采购").status(true).build();
-            User li = User.builder().id(LI).username("li").displayName("李采购").status(false).build();
-            Map<Long, User> all = Map.of(WANG, wang, LI, li);
-            UserRepository r = mock(UserRepository.class);
-            when(r.findAllById(anyIterable())).thenAnswer(inv -> {
-                List<User> out = new ArrayList<>();
-                for (Object id : (Iterable<?>) inv.getArgument(0)) {
-                    Optional.ofNullable(all.get(id)).ifPresent(out::add);
-                }
-                return out;
-            });
-            when(r.findById(any())).thenAnswer(inv -> Optional.ofNullable(all.get(inv.getArgument(0))));
-            return r;
-        }
     }
 
     @Autowired
@@ -267,21 +233,21 @@ class PlacementTaskIntegrationTest {
         assertEquals(d.plusDays(2), sample.getDeadlineAt(), "the 2 days start at the document date");
         assertNull(sample.getAuditTaskId());
 
-        var samples = service.list(COLLEAGUE, true, true, PlacementOrderType.SAMPLE, PageRequest.of(0, 20,
+        var samples = service.list(true, PlacementOrderType.SAMPLE, PageRequest.of(0, 20,
                 Sort.by("id")));
         assertEquals(List.of("R261113001"), samples.getContent().stream().map(PlacementTaskView::orderNo).toList());
         assertEquals("26256样品单 FL36-400W 驱动", samples.getContent().get(0).sourceNote());
-        var production = service.list(COLLEAGUE, true, true, PlacementOrderType.PRODUCTION, PageRequest.of(0, 20,
+        var production = service.list(true, PlacementOrderType.PRODUCTION, PageRequest.of(0, 20,
                 Sort.by("id")));
         assertEquals(List.of("26394-W53", "26382-A"), production.getContent().stream()
                 .map(PlacementTaskView::orderNo).toList());
         assertEquals(Map.of(PlacementOrderType.PRODUCTION, 2L, PlacementOrderType.SAMPLE, 1L),
-                service.openCounts(COLLEAGUE, true));
+                service.openCounts());
 
         NotificationRequestedEvent e = sink.events.stream()
                 .filter(x -> x.titleText().render(Locale.US).contains("R261113001")).findFirst().orElseThrow();
-        assertEquals("Sample order R261113001: purchase placement needs an owner", e.titleText().render(Locale.US));
-        assertEquals("样品单 R261113001（26256样品单 FL36-400W 驱动）尚未下采购单。请认领或指派给本部门同事，并在 2026-11-21 10:00 前下采购单",
+        assertEquals("Sample order R261113001: purchase orders need to be placed", e.titleText().render(Locale.US));
+        assertEquals("样品单 R261113001（26256样品单 FL36-400W 驱动）尚未下采购单，请在 2026-11-21 10:00 前下采购单",
                 e.contentText().render(Locale.SIMPLIFIED_CHINESE));
 
         assertEquals(0, service.runOnce().created(), "each document is turned into a task once");
@@ -295,7 +261,7 @@ class PlacementTaskIntegrationTest {
         service.runOnce();
         Long byHand = tasks.findAll().stream().filter(t -> t.getOrderNo().equals("26392-W48")).findFirst()
                 .orElseThrow().getId();
-        service.completeManually(byHand, "P261120001", WANG, false);
+        service.completeManually(byHand, "P261120001", WANG);
 
         legacy.rows.put(PlacementOrderType.PRODUCTION, List.of(row("26391-W53", d, true, null, "P261121004"),
                 row("26392-W48", d, false, null, null)));
@@ -347,9 +313,9 @@ class PlacementTaskIntegrationTest {
         NotificationRequestedEvent e = sink.events.get(0);
         assertEquals(NotificationType.PO_PLACEMENT_DUE, e.type());
         assertEquals(Set.of(COLLEAGUE), e.recipientIds());
-        assertEquals("Take this task or give it to a colleague: place the purchase orders for customer order SO-1 "
+        assertEquals("Place the purchase orders for customer order SO-1 "
                 + "by 2026-11-22 08:30", e.contentText().render(Locale.US));
-        assertEquals("请认领或指派给本部门同事：在 2026-11-22 08:30 前为客户订单 SO-1 下采购单",
+        assertEquals("请在 2026-11-22 08:30 前为客户订单 SO-1 下采购单",
                 e.contentText().render(Locale.SIMPLIFIED_CHINESE));
 
         // A second passing round of the same order does not make a second task.
@@ -361,38 +327,24 @@ class PlacementTaskIntegrationTest {
     }
 
     @Test
-    void aColleagueAssignsInsideTheDepartmentAndThePurchaserClosesByHand() {
+    void aPurchaserClosesATaskByHand() {
         audit("SO-1", 1, "VERIFIED", "PASS", LocalDateTime.of(2026, 11, 20, 8, 30));
         service.runOnce();
         Long id = tasks.findAll().get(0).getId();
-        sink.events.clear();
 
-        assertEquals(Map.of(WANG, "王采购"), service.assignable(COLLEAGUE), "switched-off accounts are not offered");
-        assertEquals(400, assertThrows(PlacementException.class, () -> service.assign(id, LI, COLLEAGUE)).getStatus());
-        assertEquals(400, assertThrows(PlacementException.class, () -> service.assign(id, OTHER, COLLEAGUE)).getStatus(),
-                "only yourself or a member of your department");
-
-        PlacementTaskView v = service.assign(id, WANG, COLLEAGUE);
-        assertEquals("王采购", v.assigneeName());
-        assertEquals(Set.of(WANG), sink.events.get(0).recipientIds());
-
-        assertEquals(403, assertThrows(PlacementException.class,
-                () -> service.completeManually(id, "PO-1", OTHER, false)).getStatus());
         assertEquals(400, assertThrows(PlacementException.class,
-                () -> service.completeManually(id, "  ", WANG, false)).getStatus());
+                () -> service.completeManually(id, "  ", WANG)).getStatus());
 
-        PlacementTaskView done = service.completeManually(id, " PO-1 ", WANG, false);
+        PlacementTaskView done = service.completeManually(id, " PO-1 ", WANG);
         assertEquals(PlacementTaskStatus.DONE, done.status());
         assertEquals("MANUAL", done.doneSource());
         assertEquals("PO-1", done.donePoNo());
+        assertEquals(WANG, tasks.findById(id).orElseThrow().getDoneBy());
         assertEquals(409, assertThrows(PlacementException.class,
-                () -> service.completeManually(id, "PO-2", WANG, true)).getStatus());
+                () -> service.completeManually(id, "PO-2", WANG)).getStatus());
 
-        var mine = service.list(WANG, false, false, null, PageRequest.of(0, 20, Sort.by("id")));
-        assertEquals(1, mine.getTotalElements());
-        assertEquals(1, service.list(COLLEAGUE, false, false, null, PageRequest.of(0, 20, Sort.by("id"))).getTotalElements(),
-                "colleagues see the department's tasks");
-        assertEquals(0, service.list(OTHER, false, false, null, PageRequest.of(0, 20, Sort.by("id"))).getTotalElements());
+        assertEquals(1, service.list(false, null, PageRequest.of(0, 20, Sort.by("id"))).getTotalElements(),
+                "every reader sees the task");
     }
 
     @Test
@@ -403,7 +355,7 @@ class PlacementTaskIntegrationTest {
         audit("SO-1", 1, "VERIFIED", "PASS", LocalDateTime.of(2026, 11, 20, 8, 30));
         service.runOnce();
 
-        PlacementTaskView open = service.list(COLLEAGUE, true, true, null, PageRequest.of(0, 20, Sort.by("id")))
+        PlacementTaskView open = service.list(true, null, PageRequest.of(0, 20, Sort.by("id")))
                 .getContent().get(0);
         assertEquals("Acme", open.customerName());
         assertEquals(0, open.linesWithPo());
@@ -416,14 +368,14 @@ class PlacementTaskIntegrationTest {
         clock.set(LocalDateTime.of(2026, 11, 21, 10, 0));
         assertEquals(1, service.runOnce().closed());
 
-        PlacementTaskView done = service.list(COLLEAGUE, true, false, null, PageRequest.of(0, 20, Sort.by("id")))
+        PlacementTaskView done = service.list(false, null, PageRequest.of(0, 20, Sort.by("id")))
                 .getContent().get(0);
         assertEquals(PlacementTaskStatus.DONE, done.status());
         assertEquals("LINKED_PO", done.doneSource());
         assertEquals("PO-A", done.donePoNo(), "the earliest PO closes the task");
         assertEquals(List.of("PO-A", "PO-B"), done.linkedPoNos());
         assertEquals(2, done.linesWithPo());
-        assertTrue(service.list(COLLEAGUE, true, true, null, PageRequest.of(0, 20, Sort.by("id"))).isEmpty());
+        assertTrue(service.list(true, null, PageRequest.of(0, 20, Sort.by("id"))).isEmpty());
     }
 
     @Test
@@ -437,7 +389,7 @@ class PlacementTaskIntegrationTest {
         clock.set(LocalDateTime.of(2026, 11, 21, 21, 0)); // 11.5 h left
         assertEquals(1, service.runOnce().reminded());
         assertEquals(0, service.runOnce().reminded(), "only one reminder");
-        assertEquals(Set.of(COLLEAGUE), sink.events.get(0).recipientIds(), "unassigned: the department is reminded");
+        assertEquals(Set.of(COLLEAGUE), sink.events.get(0).recipientIds(), "the department is reminded");
         assertEquals(NotifactionPriority.HIGH, sink.events.get(0).priority());
 
         clock.set(LocalDateTime.of(2026, 11, 22, 8, 45));
@@ -446,7 +398,7 @@ class PlacementTaskIntegrationTest {
         NotificationRequestedEvent e = sink.events.get(1);
         assertEquals(NotifactionPriority.ERGENT, e.priority());
         assertEquals("The purchase orders for order SO-1 were due by 2026-11-22 08:30 and are still not "
-                + "placed (nobody has taken it yet)", e.contentText().render(Locale.US));
+                + "placed", e.contentText().render(Locale.US));
         assertNull(tasks.findAll().get(0).getDoneAt());
     }
 
