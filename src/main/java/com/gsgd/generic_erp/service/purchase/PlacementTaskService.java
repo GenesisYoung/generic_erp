@@ -462,8 +462,7 @@ public class PlacementTaskService {
                 : type == null ? List.of(PlacementOrderType.values())
                         : type == PlacementOrderType.SAMPLE ? List.of(PlacementOrderType.SAMPLE)
                                 : List.of(PlacementOrderType.PRODUCTION, PlacementOrderType.OTHER);
-        Page<PlacementTask> page = all ? taskRepository.findByStatusInAndOrderTypeIn(statuses, types, pageable)
-                : taskRepository.findForDepartment(departmentPeers.of(userId), statuses, types, pageable);
+        Page<PlacementTask> page = taskRepository.findByStatusInAndOrderTypeIn(statuses, types, pageable);
         List<PlacementTaskView> views = views(page.getContent());
         return page.map(t -> views.get(page.getContent().indexOf(t)));
     }
@@ -476,8 +475,7 @@ public class PlacementTaskService {
         if (sampleTasksEnabled) {
             out.put(PlacementOrderType.SAMPLE, 0L);
         }
-        Set<Long> peers = all ? Set.of(-1L) : departmentPeers.of(userId);
-        for (Object[] r : taskRepository.countOpenByOrderType(all, peers.isEmpty() ? Set.of(-1L) : peers)) {
+        for (Object[] r : taskRepository.countOpenByOrderType()) {
             PlacementOrderType t = r[0] == PlacementOrderType.SAMPLE ? PlacementOrderType.SAMPLE
                     : PlacementOrderType.PRODUCTION;
             if (t == PlacementOrderType.SAMPLE && !sampleTasksEnabled) {
