@@ -85,6 +85,14 @@ public class CustomerOrder {
     @Column(name = "legacy_closed", nullable = false)
     private boolean legacyClosed;
 
+    /**
+     * The old ERP has already run MRP (物料需求计划) for this order. Order
+     * audits happen before MRP, so such an order is no longer listed as
+     * waiting for an audit (decided 2026-11-30).
+     */
+    @Column(name = "legacy_mrp_done", nullable = false)
+    private boolean legacyMrpDone;
+
     @Column(name = "first_seen_at", nullable = false)
     private LocalDateTime firstSeenAt;
 

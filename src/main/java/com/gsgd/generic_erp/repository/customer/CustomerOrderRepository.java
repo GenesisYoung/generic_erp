@@ -17,17 +17,20 @@ public interface CustomerOrderRepository extends JpaRepository<CustomerOrder, Lo
 
     List<CustomerOrder> findByOrderNoIn(Collection<String> orderNos);
 
-    /** Open orders with no order audit yet (any round), matching on the order number. */
+    /**
+     * Open orders that the old ERP has not run MRP for yet and that have no
+     * order audit yet (any round), matching on the order number.
+     */
     @Query("""
             select c from CustomerOrder c
-            where c.legacyClosed = false
+            where c.legacyClosed = false and c.legacyMrpDone = false
               and not exists (select 1 from AuditTaskEntity t where t.orderNumber = c.orderNo)
             """)
     Page<CustomerOrder> findPendingReview(Pageable pageable);
 
     @Query("""
             select count(c) from CustomerOrder c
-            where c.legacyClosed = false
+            where c.legacyClosed = false and c.legacyMrpDone = false
               and not exists (select 1 from AuditTaskEntity t where t.orderNumber = c.orderNo)
             """)
     long countPendingReview();

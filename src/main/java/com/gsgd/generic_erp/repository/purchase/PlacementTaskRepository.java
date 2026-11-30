@@ -41,6 +41,8 @@ public interface PlacementTaskRepository extends JpaRepository<PlacementTask, Lo
             """)
     boolean existsOpenAuditTask(@Param("orderNo") String orderNo);
 
+    List<PlacementTask> findByStatusAndOrderType(PlacementTaskStatus status, PlacementOrderType orderType);
+
     List<PlacementTask> findByStatusAndOrderNoIn(PlacementTaskStatus status, Collection<String> orderNos);
 
     /** Open tasks due within the reminder window that were not reminded yet. */

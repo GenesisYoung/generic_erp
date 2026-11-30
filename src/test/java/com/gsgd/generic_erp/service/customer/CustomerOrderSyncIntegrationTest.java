@@ -235,6 +235,33 @@ class CustomerOrderSyncIntegrationTest {
     }
 
     @Test
+    void ordersAlreadyThroughMrpAreNotWaitingForAnAudit() {
+        reader.rows.add(row("E1", "SO-1", "Acme", false));
+        sync.syncNow();
+        assertEquals(1, query.pendingCount());
+
+        // MRP has now run for SO-1 in the old ERP; SO-2 arrives after its MRP run.
+        reader.rows.set(0, mrpDone(row("E1", "SO-1", "Acme", false)));
+        reader.rows.add(mrpDone(row("E2", "SO-2", "Beta", false)));
+        var r = sync.syncNow();
+        assertEquals(1, r.updated());
+        assertEquals(0, r.newOpen(), "an order already through MRP is not announced");
+        assertTrue(sink.events.isEmpty());
+        assertEquals(0, query.pendingCount());
+        var page = PageRequest.of(0, 20, Sort.by("orderNo"));
+        assertTrue(query.pending(page).getContent().isEmpty());
+        CustomerOrderView so1 = query.all("so-1", page).getContent().get(0);
+        assertTrue(so1.mrpDone());
+        assertFalse(so1.needsReview());
+    }
+
+    private static LegacyCustomerOrderRow mrpDone(LegacyCustomerOrderRow r) {
+        return new LegacyCustomerOrderRow(r.legacyId(), r.orderNo(), r.customerCode(), r.customerName(),
+                r.orderDate(), r.deliveryDate(), r.salesCode(), r.lineCount(), r.totalQty(), r.legacyAudited(),
+                r.closed(), true);
+    }
+
+    @Test
     void changesInTheOldErpAreCopied() {
         reader.rows.add(row("E1", "SO-1", "Acme", false));
         sync.syncNow();
@@ -263,7 +290,7 @@ class CustomerOrderSyncIntegrationTest {
 
     private static LegacyCustomerOrderRow row(String eri, String no, String customer, boolean closed) {
         return new LegacyCustomerOrderRow(eri, no, "C-" + customer, customer, LocalDate.of(2026, 11, 18),
-                LocalDate.of(2026, 12, 20), "S01", 3, new BigDecimal("120"), false, closed);
+                LocalDate.of(2026, 12, 20), "S01", 3, new BigDecimal("120"), false, closed, false);
     }
 
     private void audit(String orderNo, int round, String status) {

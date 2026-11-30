@@ -115,6 +115,18 @@ public class PlacementTaskService {
     @Value("${erp.purchase.placement.remind-hours:12}")
     private int remindHours = 12;
 
+    /**
+     * Sample-order tasks (purchase applications). Off by default since
+     * 2026-11-30: the placement page shows production orders only. While off,
+     * no sample task is created and open ones are closed as SKIPPED.
+     */
+    @Value("${erp.purchase.placement.sample-tasks-enabled:false}")
+    private boolean sampleTasksEnabled = false;
+
+    /** Order-number prefixes of sample orders that the old ERP keeps as purchase plans (YTSC-...). */
+    @Value("${erp.purchase.placement.sample-order-prefixes:YTS}")
+    private List<String> sampleOrderPrefixes = List.of("YTS");
+
     /** Thrown for a request the caller may not make or that does not fit the task's state. */
     public static class PlacementException extends RuntimeException {
         private static final long serialVersionUID = 1L;
@@ -141,6 +153,7 @@ public class PlacementTaskService {
     @Transactional
     public RunResult runOnce() {
         int[] made = usesConfirmations() ? syncFromConfirmations() : createFromVerifiedAudits();
+        made[1] += skipSampleTasks();
         int closed = closeLinked();
         int[] alerts = remindAndEscalate();
         return new RunResult(made[0], made[1], closed, made.length > 2 ? made[2] : 0, alerts[0], alerts[1]);
@@ -157,7 +170,7 @@ public class PlacementTaskService {
             return false;
         }
         LegacyPlacementSourceReader reader = sourceReader.getIfAvailable();
-        return reader != null && (reader.supports(PlacementOrderType.SAMPLE)
+        return reader != null && ((sampleTasksEnabled && reader.supports(PlacementOrderType.SAMPLE))
                 || reader.supports(PlacementOrderType.PRODUCTION));
     }
 
@@ -199,7 +212,7 @@ public class PlacementTaskService {
         for (Map.Entry<PlacementOrderType, PlacementSource> section : sources.entrySet()) {
             PlacementOrderType type = section.getKey();
             PlacementSource source = section.getValue();
-            if (!reader.supports(type)) {
+            if (!reader.supports(type) || (type == PlacementOrderType.SAMPLE && !sampleTasksEnabled)) {
                 continue;
             }
             Map<DocKey, DocState> docs = new LinkedHashMap<>();
@@ -329,6 +342,42 @@ public class PlacementTaskService {
         return new int[] { created, skipped };
     }
 
+    /**
+     * While sample-order tasks are off, closes the OPEN ones as SKIPPED so they
+     * leave the page, the dashboards and the reminders: SAMPLE tasks, and
+     * tasks whose order number is a sample order's (YTSC-..., a purchase plan
+     * with PLANTYPE 1). Returns how many.
+     */
+    int skipSampleTasks() {
+        if (sampleTasksEnabled) {
+            return 0;
+        }
+        List<PlacementTask> open = new ArrayList<>(taskRepository.findByStatusAndOrderType(
+                PlacementTaskStatus.OPEN, PlacementOrderType.SAMPLE));
+        for (PlacementTask t : taskRepository.findByStatus(PlacementTaskStatus.OPEN)) {
+            if (t.getOrderType() != PlacementOrderType.SAMPLE && isSampleOrderNo(t.getOrderNo())) {
+                open.add(t);
+            }
+        }
+        LocalDateTime now = LocalDateTime.now(clock);
+        for (PlacementTask t : open) {
+            t.setStatus(PlacementTaskStatus.SKIPPED);
+            t.setDoneAt(now);
+            t.setDoneSource(PlacementTask.SOURCE_SAMPLE_OFF);
+        }
+        taskRepository.saveAll(open);
+        return open.size();
+    }
+
+    private boolean isSampleOrderNo(String orderNo) {
+        if (orderNo == null) {
+            return false;
+        }
+        String no = orderNo.strip().toUpperCase(java.util.Locale.ROOT);
+        return sampleOrderPrefixes.stream().map(String::strip).filter(s -> !s.isEmpty())
+                .anyMatch(s -> no.startsWith(s.toUpperCase(java.util.Locale.ROOT)));
+    }
+
     /** Closes OPEN tasks whose customer order has a linked purchase order. */
     int closeLinked() {
         List<PlacementTask> open = taskRepository.findByStatus(PlacementTaskStatus.OPEN);
@@ -449,9 +498,11 @@ public class PlacementTaskService {
             Pageable pageable) {
         List<PlacementTaskStatus> statuses = openOnly ? OPEN_ONLY : OPEN_AND_DONE;
         // OTHER tasks (neither prefix) are listed with the production orders.
-        List<PlacementOrderType> types = type == null ? List.of(PlacementOrderType.values())
-                : type == PlacementOrderType.SAMPLE ? List.of(PlacementOrderType.SAMPLE)
-                        : List.of(PlacementOrderType.PRODUCTION, PlacementOrderType.OTHER);
+        List<PlacementOrderType> types = !sampleTasksEnabled
+                ? List.of(PlacementOrderType.PRODUCTION, PlacementOrderType.OTHER)
+                : type == null ? List.of(PlacementOrderType.values())
+                        : type == PlacementOrderType.SAMPLE ? List.of(PlacementOrderType.SAMPLE)
+                                : List.of(PlacementOrderType.PRODUCTION, PlacementOrderType.OTHER);
         Page<PlacementTask> page = all ? taskRepository.findByStatusInAndOrderTypeIn(statuses, types, pageable)
                 : taskRepository.findForDepartment(departmentPeers.of(userId), statuses, types, pageable);
         List<PlacementTaskView> views = views(page.getContent());
@@ -463,11 +514,16 @@ public class PlacementTaskService {
     public Map<PlacementOrderType, Long> openCounts(Long userId, boolean all) {
         Map<PlacementOrderType, Long> out = new EnumMap<>(PlacementOrderType.class);
         out.put(PlacementOrderType.PRODUCTION, 0L);
-        out.put(PlacementOrderType.SAMPLE, 0L);
+        if (sampleTasksEnabled) {
+            out.put(PlacementOrderType.SAMPLE, 0L);
+        }
         Set<Long> peers = all ? Set.of(-1L) : departmentPeers.of(userId);
         for (Object[] r : taskRepository.countOpenByOrderType(all, peers.isEmpty() ? Set.of(-1L) : peers)) {
             PlacementOrderType t = r[0] == PlacementOrderType.SAMPLE ? PlacementOrderType.SAMPLE
                     : PlacementOrderType.PRODUCTION;
+            if (t == PlacementOrderType.SAMPLE && !sampleTasksEnabled) {
+                continue;
+            }
             out.merge(t, (Long) r[1], Long::sum);
         }
         return out;

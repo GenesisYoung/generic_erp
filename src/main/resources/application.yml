@@ -100,6 +100,12 @@ erp:
       # Falls back to ORDER_AUDIT while neither query is set or the old ERP is off.
       # ORDER_AUDIT: one task per PMC order review PASS (the behaviour before 2026-11-25).
       trigger: ${ERP_PLACEMENT_TRIGGER:CONFIRMATION}
+      # Sample-order tasks (purchase applications, sample-query below). Off since 2026-11-30: the
+      # placement page shows production orders only. While off, open sample tasks close as SKIPPED.
+      sample-tasks-enabled: ${ERP_PLACEMENT_SAMPLE_TASKS:false}
+      # Order numbers of sample orders that come as purchase plans (YTSC-26027). Open tasks made for
+      # them before 2026-11-30 close as SKIPPED too; comma separated, ignoring case.
+      sample-order-prefixes: ${ERP_PLACEMENT_SAMPLE_ORDER_PREFIXES:YTS}
     quotation:
       # 报价方案: a BOM line counts as packaging when its material class (PRODUCT.CLAS) starts with one
       # of these (3xx = packaging in PRODCLAS, checked 2026-11-24), unless it comes from a packaging BOM.
@@ -234,6 +240,8 @@ erp:
           AND h.MEMO LIKE N'%样品%'
       # Production orders: purchase plans (PLANORDER1/2). PLANORDER1.CODE is the customer order no.
       # (26394-W53); PO line ORDSPHS2.PLANERI = PLANORDER2.ERI; those POs are numbered P...
+      # Sample plans are left out (check 2026-11-30, last 90 days): PLANTYPE 1 = 6 plans, all coded
+      # YTSC-26022..YTSC-26028 (sample orders); PLANTYPE 0 (95) and 2 (102) are production orders.
       production-query: |
         SELECT
             RTRIM(h.CODE)                                         AS order_no,
@@ -253,6 +261,8 @@ erp:
         ) po
         WHERE h.SDATE >= :since
           AND h.CODE IS NOT NULL
+          AND ISNULL(h.PLANTYPE, 0) <> 1
+          AND h.CODE NOT LIKE 'YTS%'
       lookback-days: 30
       batch-limit: 20000
     quotation:
@@ -470,6 +480,12 @@ erp:
       # New customer orders (ORDCORD1) -> PMC notification + 待评审客户订单 page.
       # Source and assumptions: Implementation Doc/Customer Order Sync/legacy_customer_order_query.sql
       # Override the query with ERP_LEGACY_CUSTOMERORDER_QUERY if needed (same aliases required).
+      # mrp_done (optional, 0/1): MRP has already run for the order. Such orders leave the
+      # 待评审客户订单 list, because the order audit comes before MRP (decided 2026-11-30).
+      # "MRP done" = a purchase plan line exists for one of the order's lines
+      # (PLANORDER2.FROMORDERI = ORDCORD2.ERI). CONFIRMED 2026-11-30 (legacy_mrp_status_check.sql):
+      # on 98 orders of the last 90 days it matches the MRP history (MRPHIS2.FROMORDERI) exactly,
+      # and the MRP run has the same code and date as the plan.
       sync-cron: ${LEGACY_ERP_CO_SYNC_CRON:0 */15 * * * *}
       lookback-days: 60
       batch-limit: 2000
@@ -486,7 +502,8 @@ erp:
             l.line_count                                          AS line_count,
             h.QTY                                                 AS total_qty,
             CASE WHEN ISNULL(h.SCRUTINY, '') <> '' THEN 1 ELSE 0 END AS legacy_audited,
-            CASE WHEN h.CLOSETYPE <> 0 THEN 1 ELSE 0 END          AS closed
+            CASE WHEN h.CLOSETYPE <> 0 THEN 1 ELSE 0 END          AS closed,
+            CASE WHEN mrp.plan_line IS NOT NULL THEN 1 ELSE 0 END AS mrp_done
         FROM ORDCORD1 h WITH (NOLOCK)
         LEFT JOIN (
             SELECT MASTERI, COUNT(*) AS line_count
@@ -494,6 +511,12 @@ erp:
             GROUP BY MASTERI
         ) l ON l.MASTERI = h.ERI
         LEFT JOIN CUSTOMER c WITH (NOLOCK) ON c.CODE = h.CUST
+        OUTER APPLY (
+            SELECT TOP 1 p.ERI AS plan_line
+            FROM ORDCORD2 cl WITH (NOLOCK)
+            JOIN PLANORDER2 p WITH (NOLOCK) ON p.FROMORDERI = cl.ERI
+            WHERE cl.MASTERI = h.ERI
+        ) mrp
         WHERE h.SDATE >= :since
           AND h.CODE IS NOT NULL
         ORDER BY h.SDATE, h.CODE

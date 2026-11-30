@@ -64,7 +64,7 @@ public class DashboardService {
         LocalDate today = now.toLocalDate();
 
         long pendingAudit = count("""
-                select count(c) from CustomerOrder c where c.legacyClosed = false
+                select count(c) from CustomerOrder c where c.legacyClosed = false and c.legacyMrpDone = false
                   and not exists (select 1 from AuditTaskEntity t where t.orderNumber = c.orderNo)""", Map.of());
         long newToday = count("select count(c) from CustomerOrder c where c.firstSeenAt >= :d",
                 Map.of("d", today.atStartOfDay()));

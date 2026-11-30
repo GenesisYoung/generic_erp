@@ -9,6 +9,8 @@ import java.time.LocalDate;
  *
  * @param legacyId the old ERP row id (ORDCORD1.ERI); stable, used to tell a new
  *                 order from one already seen
+ * @param mrpDone  the old ERP has already run MRP for the order (optional
+ *                 query column {@code mrp_done}; false when the query has none)
  */
 public record LegacyCustomerOrderRow(
         String legacyId,
@@ -21,5 +23,6 @@ public record LegacyCustomerOrderRow(
         Integer lineCount,
         BigDecimal totalQty,
         boolean legacyAudited,
-        boolean closed) {
+        boolean closed,
+        boolean mrpDone) {
 }
