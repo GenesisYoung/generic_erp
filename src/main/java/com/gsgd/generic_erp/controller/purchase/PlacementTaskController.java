@@ -28,11 +28,13 @@ import lombok.RequiredArgsConstructor;
 
 /**
  * Purchase placement tasks (采购下单任务, {@code /api/placement-tasks}): place
- * the purchase orders of an order within 2 days. Production orders (P...) and
- * sample orders (YP...) are listed separately ({@code type}).
- * Tasks are not assigned to a purchaser here: purchase orders get their
- * purchaser in the old ERP (ORDSPHS1.STAFF), and the sync reads it from there.
- * Everyone with {@code menu.purchaseOrder.read} sees every task.
+ * the purchase orders of an order within 2 days. Since 2026-11-30 only
+ * production orders (P...) are listed; sample orders (YP...) come back only
+ * when {@code erp.purchase.placement.sample-tasks-enabled} is true, as their
+ * own section ({@code type}).
+ * Anyone with {@code menu.purchaseOrder.update} can take a task or give it to
+ * a department colleague. Holders of {@code data.purchaseOrder.all} see every
+ * task; everyone else sees their department's tasks and unassigned ones.
  */
 @RestController
 @RequestMapping("/api/placement-tasks")
@@ -47,7 +49,8 @@ public class PlacementTaskController {
      * A page of tasks, nearest deadline first.
      *
      * @param openOnly true (default): open tasks only; false: open and done
-     * @param type     PRODUCTION or SAMPLE; empty = both. The response also
+     * @param type     PRODUCTION or SAMPLE; empty = both. Ignored while sample
+     *                 tasks are off (production only). The response also
      *                 carries the open count of each section.
      */
     @PreAuthorize("@perm.has('menu.purchaseOrder.read')")

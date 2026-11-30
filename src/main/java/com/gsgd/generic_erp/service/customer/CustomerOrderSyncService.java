@@ -123,7 +123,7 @@ public class CustomerOrderSyncService {
                 order.setLastSyncedAt(now);
                 toSave.add(order);
                 created++;
-                if (!order.isLegacyClosed()) {
+                if (!order.isLegacyClosed() && !order.isLegacyMrpDone()) {
                     newOpen.add(order);
                 }
             } else if (copy(row, existing)) {
@@ -224,7 +224,8 @@ public class CustomerOrderSyncService {
                 || !Objects.equals(o.getLineCount(), row.lineCount())
                 || !sameNumber(o.getTotalQty(), row.totalQty())
                 || o.isLegacyAudited() != row.legacyAudited()
-                || o.isLegacyClosed() != row.closed();
+                || o.isLegacyClosed() != row.closed()
+                || o.isLegacyMrpDone() != row.mrpDone();
         o.setOrderNo(truncate(row.orderNo(), 50));
         o.setCustomerCode(row.customerCode() == null ? null : truncate(row.customerCode(), 50));
         o.setCustomerName(row.customerName() == null ? null : truncate(row.customerName(), 200));
@@ -235,6 +236,7 @@ public class CustomerOrderSyncService {
         o.setTotalQty(row.totalQty());
         o.setLegacyAudited(row.legacyAudited());
         o.setLegacyClosed(row.closed());
+        o.setLegacyMrpDone(row.mrpDone());
         return changed;
     }
 

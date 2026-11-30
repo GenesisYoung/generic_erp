@@ -59,6 +59,8 @@ public class PlacementTask {
     public static final String SOURCE_MANUAL = "MANUAL";
     /** The old ERP marked the plan / application as confirmed for purchase. */
     public static final String SOURCE_CONFIRMED = "CONFIRMED";
+    /** A sample-order task closed as SKIPPED because sample tasks are switched off. */
+    public static final String SOURCE_SAMPLE_OFF = "SAMPLE_OFF";
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

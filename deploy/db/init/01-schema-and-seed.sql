@@ -327,6 +327,7 @@ CREATE TABLE `legacy_customer_order_tb` (
   `last_synced_at` datetime(6) NOT NULL,
   `legacy_audited` bit(1) NOT NULL,
   `legacy_closed` bit(1) NOT NULL,
+  `legacy_mrp_done` bit(1) NOT NULL DEFAULT b'0',
   `legacy_id` varchar(32) NOT NULL,
   `line_count` int DEFAULT NULL,
   `order_date` date NOT NULL,
