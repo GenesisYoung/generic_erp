@@ -304,12 +304,20 @@ class PlacementTaskIntegrationTest {
         service.runOnce();
         assertEquals(1, tasks.count(), "made while sample tasks were on");
 
+
+        // A sample order kept as a purchase plan (PLANTYPE 1), made before the query left them out.
+        legacy.rows.put(PlacementOrderType.PRODUCTION, List.of(row("YTSC-26027", d, false, null, null)));
+        service.runOnce();
+        assertEquals(2, tasks.count());
+
         sampleTasks(false);
         legacy.rows.put(PlacementOrderType.SAMPLE, List.of(row("R261113001", d, false, "26256样品单", null),
                 row("R261113002", d, false, "26257样品单", null)));
         legacy.rows.put(PlacementOrderType.PRODUCTION, List.of(row("26394-W53", d, false, null, null)));
         var r = service.runOnce();
         assertEquals(1, r.created(), "only the production order makes a task");
+        assertEquals(PlacementTaskStatus.SKIPPED, tasks.findAll().stream()
+                .filter(t -> t.getOrderNo().equals("YTSC-26027")).findFirst().orElseThrow().getStatus());
         PlacementTask old = tasks.findAll().stream().filter(t -> t.getOrderNo().equals("R261113001"))
                 .findFirst().orElseThrow();
         assertEquals(PlacementTaskStatus.SKIPPED, old.getStatus(), "the open sample task is closed");

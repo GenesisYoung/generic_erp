@@ -21,10 +21,10 @@
      closed (0/1); optional mrp_done (0/1, added 2026-11-30)
 
    mrp_done: the order audit comes before MRP, so an order that MRP has
-   already run for leaves the 待评审客户订单 list. Assumed (to be confirmed with
-   legacy_mrp_status_check.sql): MRP makes the purchase plan, so "MRP done" =
-   a purchase plan line points at one of the order's lines
-   (PLANORDER2.FROMORDERI = ORDCORD2.ERI).
+   already run for leaves the 待评审客户订单 list. "MRP done" = a purchase plan
+   line points at one of the order's lines (PLANORDER2.FROMORDERI =
+   ORDCORD2.ERI). Confirmed 2026-11-30 (legacy_mrp_status_check.sql): on 98
+   orders of the last 90 days it matches MRPHIS2.FROMORDERI exactly.
    ============================================================================ */
 SELECT
     RTRIM(h.ERI)                                          AS legacy_id,

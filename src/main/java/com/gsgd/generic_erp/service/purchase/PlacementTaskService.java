@@ -123,6 +123,10 @@ public class PlacementTaskService {
     @Value("${erp.purchase.placement.sample-tasks-enabled:false}")
     private boolean sampleTasksEnabled = false;
 
+    /** Order-number prefixes of sample orders that the old ERP keeps as purchase plans (YTSC-...). */
+    @Value("${erp.purchase.placement.sample-order-prefixes:YTS}")
+    private List<String> sampleOrderPrefixes = List.of("YTS");
+
     /** Thrown for a request the caller may not make or that does not fit the task's state. */
     public static class PlacementException extends RuntimeException {
         private static final long serialVersionUID = 1L;
@@ -340,14 +344,21 @@ public class PlacementTaskService {
 
     /**
      * While sample-order tasks are off, closes the OPEN ones as SKIPPED so they
-     * leave the page, the dashboards and the reminders. Returns how many.
+     * leave the page, the dashboards and the reminders: SAMPLE tasks, and
+     * tasks whose order number is a sample order's (YTSC-..., a purchase plan
+     * with PLANTYPE 1). Returns how many.
      */
     int skipSampleTasks() {
         if (sampleTasksEnabled) {
             return 0;
         }
-        List<PlacementTask> open = taskRepository.findByStatusAndOrderType(PlacementTaskStatus.OPEN,
-                PlacementOrderType.SAMPLE);
+        List<PlacementTask> open = new ArrayList<>(taskRepository.findByStatusAndOrderType(
+                PlacementTaskStatus.OPEN, PlacementOrderType.SAMPLE));
+        for (PlacementTask t : taskRepository.findByStatus(PlacementTaskStatus.OPEN)) {
+            if (t.getOrderType() != PlacementOrderType.SAMPLE && isSampleOrderNo(t.getOrderNo())) {
+                open.add(t);
+            }
+        }
         LocalDateTime now = LocalDateTime.now(clock);
         for (PlacementTask t : open) {
             t.setStatus(PlacementTaskStatus.SKIPPED);
@@ -356,6 +367,15 @@ public class PlacementTaskService {
         }
         taskRepository.saveAll(open);
         return open.size();
+    }
+
+    private boolean isSampleOrderNo(String orderNo) {
+        if (orderNo == null) {
+            return false;
+        }
+        String no = orderNo.strip().toUpperCase(java.util.Locale.ROOT);
+        return sampleOrderPrefixes.stream().map(String::strip).filter(s -> !s.isEmpty())
+                .anyMatch(s -> no.startsWith(s.toUpperCase(java.util.Locale.ROOT)));
     }
 
     /** Closes OPEN tasks whose customer order has a linked purchase order. */
