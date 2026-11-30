@@ -3,8 +3,6 @@ package com.gsgd.generic_erp.service.dashboard;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -81,7 +79,7 @@ public class DashboardService {
         long passed7 = count("select count(p) from PlacementTask p where p.auditResult = 'PASS'"
                 + " and p.auditVerifiedAt >= :since", Map.of("since", now.minusDays(7)));
 
-        PurchasingDashboard.Placement p = placement(null, now);
+        PurchasingDashboard.Placement p = placement(now);
         LocalDateTime since30 = now.minusDays(30);
         long done30 = count("select count(p) from PlacementTask p where p.status = :done and p.doneAt >= :since",
                 Map.of("done", PlacementTaskStatus.DONE, "since", since30));
@@ -112,10 +110,10 @@ public class DashboardService {
                 new PmcDashboard.CustomerOrders(pendingAudit, newToday, sync == null ? null : sync.getLastRunAt(),
                         sync == null ? null : sync.getLastStatus()),
                 new PmcDashboard.Audits(auditsByStatus, auditsOverdue, passed7),
-                new PmcDashboard.Placement(p.open(), p.overdue(), p.dueSoon(), p.unassigned(), done30,
+                new PmcDashboard.Placement(p.open(), p.overdue(), p.dueSoon(), done30,
                         done30 == 0 ? null : (double) onTime30 / done30),
                 new PmcDashboard.Exceptions(excOpen, bySeverity, byStatus, reported7),
-                overduePlacements(null, now, true),
+                overduePlacements(now),
                 urgentExceptions());
     }
 
@@ -123,7 +121,9 @@ public class DashboardService {
 
     /**
      * @param userId the purchaser; ignored when {@code all} is true
-     * @param all    purchasing manager: everyone's numbers plus the per-purchaser table
+     * @param all    purchasing manager: everyone's numbers plus the per-purchaser table.
+     *               Placement counts always cover the whole department, since
+     *               placement tasks are not assigned to purchasers.
      */
     public PurchasingDashboard purchasing(Long userId, boolean all) {
         LocalDateTime now = LocalDateTime.now(clock);
@@ -153,62 +153,34 @@ public class DashboardService {
                 + " and e.severity = :urgent" + excScope,
                 with(with(base, "open", EXC_OPEN), "urgent", PurchaseExceptionSeverity.URGENT));
 
-        List<PurchasingDashboard.FollowUpRow> due = new ArrayList<>();
-        TypedQuery<Object[]> dq = em.createQuery("""
-                select po.id, po.externalPoNo, coalesce(po.supplierName, po.supplierCode), c.stage, c.seq,
-                       c.windowEnd
-                from FollowUpCheckpoint c, PurchaseOrder po where po.id = c.purchaseOrderId
-                  and c.status = :open and c.windowStart <= :d""" + poScope + " order by c.windowEnd, po.externalPoNo",
-                Object[].class);
-        bind(dq, with(with(base, "open", CheckpointStatus.OPEN), "d", today));
-        for (Object[] r : dq.setMaxResults(LIST_SIZE).getResultList()) {
-            LocalDate end = (LocalDate) r[5];
-            due.add(new PurchasingDashboard.FollowUpRow((Long) r[0], (String) r[1], (String) r[2],
-                    ((Enum<?>) r[3]).name(), (Integer) r[4], end, ChronoUnit.DAYS.between(today, end)));
-        }
-
-        return new PurchasingDashboard(now, all, placement(scope, now),
+        return new PurchasingDashboard(now, all, placement(now),
                 new PurchasingDashboard.FollowUps(activeOrders, dueToday, missed7),
                 new PurchasingDashboard.Exceptions(excOpen, excUrgent),
-                all ? byPurchaser(now) : List.of(),
-                due,
-                overduePlacements(scope, now, false));
+                all ? byPurchaser(now) : List.of());
     }
 
     // ----- shared parts -------------------------------------------------------
 
-    private PurchasingDashboard.Placement placement(Long assignee, LocalDateTime now) {
-        String s = assignee == null ? "" : " and p.assigneeId = :u";
-        Map<String, Object> base = assignee == null ? Map.of("open", PlacementTaskStatus.OPEN)
-                : Map.of("open", PlacementTaskStatus.OPEN, "u", assignee);
-        long open = count("select count(p) from PlacementTask p where p.status = :open" + s, base);
-        long overdue = count("select count(p) from PlacementTask p where p.status = :open and p.deadlineAt < :now" + s,
+    /** Open placement tasks of the whole purchasing department. */
+    private PurchasingDashboard.Placement placement(LocalDateTime now) {
+        Map<String, Object> base = Map.of("open", PlacementTaskStatus.OPEN);
+        long open = count("select count(p) from PlacementTask p where p.status = :open", base);
+        long overdue = count("select count(p) from PlacementTask p where p.status = :open and p.deadlineAt < :now",
                 with(base, "now", now));
         long dueSoon = count("select count(p) from PlacementTask p where p.status = :open and p.deadlineAt >= :now"
-                + " and p.deadlineAt <= :soon" + s, with(with(base, "now", now), "soon", now.plusHours(DUE_SOON_HOURS)));
-        long unassigned = assignee != null ? 0
-                : count("select count(p) from PlacementTask p where p.status = :open and p.assigneeId is null", base);
-        return new PurchasingDashboard.Placement(open, overdue, dueSoon, unassigned);
+                + " and p.deadlineAt <= :soon", with(with(base, "now", now), "soon", now.plusHours(DUE_SOON_HOURS)));
+        return new PurchasingDashboard.Placement(open, overdue, dueSoon);
     }
 
-    /** Open placement tasks, nearest deadline first; only overdue ones when {@code overdueOnly}. */
-    private List<PmcDashboard.PlacementRow> overduePlacements(Long assignee, LocalDateTime now, boolean overdueOnly) {
-        String jpql = "select p.id, p.orderNo, p.deadlineAt, p.assigneeId from PlacementTask p where p.status = :open"
-                + (overdueOnly ? " and p.deadlineAt < :now" : "")
-                + (assignee == null ? "" : " and p.assigneeId = :u")
-                + " order by p.deadlineAt, p.id";
-        TypedQuery<Object[]> q = em.createQuery(jpql, Object[].class);
+    /** Overdue open placement tasks, nearest deadline first. */
+    private List<PmcDashboard.PlacementRow> overduePlacements(LocalDateTime now) {
+        TypedQuery<Object[]> q = em.createQuery("select p.id, p.orderNo, p.deadlineAt from PlacementTask p"
+                + " where p.status = :open and p.deadlineAt < :now order by p.deadlineAt, p.id", Object[].class);
         q.setParameter("open", PlacementTaskStatus.OPEN);
-        if (overdueOnly) {
-            q.setParameter("now", now);
-        }
-        if (assignee != null) {
-            q.setParameter("u", assignee);
-        }
-        List<Object[]> rs = q.setMaxResults(LIST_SIZE).getResultList();
-        Map<Long, String> names = names(rs.stream().map(r -> (Long) r[3]).toList());
-        return rs.stream().map(r -> new PmcDashboard.PlacementRow((Long) r[0], (String) r[1],
-                (LocalDateTime) r[2], names.get((Long) r[3]))).toList();
+        q.setParameter("now", now);
+        return q.setMaxResults(LIST_SIZE).getResultList().stream()
+                .map(r -> new PmcDashboard.PlacementRow((Long) r[0], (String) r[1], (LocalDateTime) r[2]))
+                .toList();
     }
 
     private List<PmcDashboard.ExceptionRow> urgentExceptions() {
@@ -226,14 +198,14 @@ public class DashboardService {
                 .toList();
     }
 
-    /** One row per purchaser who has active orders or open placement tasks. */
+    /** One row per purchaser who has active orders, follow-ups or open exceptions. */
     private List<PurchasingDashboard.PurchaserRow> byPurchaser(LocalDateTime now) {
         LocalDate today = now.toLocalDate();
         Map<Long, long[]> m = new HashMap<>();
         java.util.function.BiConsumer<List<Object[]>, Integer> put = (rs, col) -> {
             for (Object[] r : rs) {
                 if (r[0] != null) {
-                    m.computeIfAbsent((Long) r[0], k -> new long[6])[col] = (Long) r[1];
+                    m.computeIfAbsent((Long) r[0], k -> new long[4])[col] = (Long) r[1];
                 }
             }
         };
@@ -247,21 +219,15 @@ public class DashboardService {
                 select po.purchaserId, count(c) from FollowUpCheckpoint c, PurchaseOrder po
                 where po.id = c.purchaseOrderId and c.status = :missed and c.windowEnd >= :since
                 group by po.purchaserId""", Map.of("missed", CheckpointStatus.MISSED, "since", today.minusDays(7))), 2);
-        put.accept(rows("select p.assigneeId, count(p) from PlacementTask p where p.status = :open"
-                + " group by p.assigneeId", Map.of("open", PlacementTaskStatus.OPEN)), 3);
-        put.accept(rows("select p.assigneeId, count(p) from PlacementTask p where p.status = :open"
-                + " and p.deadlineAt < :now group by p.assigneeId",
-                Map.of("open", PlacementTaskStatus.OPEN, "now", now)), 4);
         put.accept(rows("""
                 select po.purchaserId, count(e) from PurchaseException e, PurchaseOrder po
                 where po.id = e.purchaseOrderId and e.status in :open group by po.purchaserId""",
-                Map.of("open", EXC_OPEN)), 5);
+                Map.of("open", EXC_OPEN)), 3);
         Map<Long, String> names = names(m.keySet());
         return m.entrySet().stream()
                 .map(e -> new PurchasingDashboard.PurchaserRow(e.getKey(), names.get(e.getKey()), e.getValue()[0],
-                        e.getValue()[1], e.getValue()[2], e.getValue()[3], e.getValue()[4], e.getValue()[5]))
-                .sorted(java.util.Comparator.comparingLong(PurchasingDashboard.PurchaserRow::overduePlacements)
-                        .thenComparingLong(PurchasingDashboard.PurchaserRow::missedLast7Days)
+                        e.getValue()[1], e.getValue()[2], e.getValue()[3]))
+                .sorted(java.util.Comparator.comparingLong(PurchasingDashboard.PurchaserRow::missedLast7Days)
                         .thenComparingLong(PurchasingDashboard.PurchaserRow::followUpsDueToday).reversed()
                         .thenComparing(PurchasingDashboard.PurchaserRow::purchaserId))
                 .toList();

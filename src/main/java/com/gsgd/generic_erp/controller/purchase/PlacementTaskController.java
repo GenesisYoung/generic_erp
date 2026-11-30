@@ -1,6 +1,5 @@
 package com.gsgd.generic_erp.controller.purchase;
 
-import java.util.List;
 import java.util.Map;
 
 import org.springframework.data.domain.Page;
@@ -17,15 +16,12 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.gsgd.generic_erp.configuration.i18n.I18n;
-import com.gsgd.generic_erp.configuration.security.PermissionChecker;
 import com.gsgd.generic_erp.configuration.security.UserDetail;
-import com.gsgd.generic_erp.dto.purchase.PlacementAssignRequest;
 import com.gsgd.generic_erp.dto.purchase.PlacementCompleteRequest;
 import com.gsgd.generic_erp.dto.purchase.PlacementTaskView;
 import com.gsgd.generic_erp.enums.PlacementOrderType;
 import com.gsgd.generic_erp.service.purchase.PlacementTaskService;
 import com.gsgd.generic_erp.service.purchase.PlacementTaskService.PlacementException;
-import com.gsgd.generic_erp.service.purchase.PurchaseOrderQueryService;
 import com.gsgd.generic_erp.util.BasicResponse;
 
 import lombok.RequiredArgsConstructor;
@@ -48,7 +44,6 @@ public class PlacementTaskController {
     private static final int MAX_PAGE_SIZE = 100;
 
     private final PlacementTaskService service;
-    private final PermissionChecker perm;
 
     /**
      * A page of tasks, nearest deadline first.
@@ -60,8 +55,7 @@ public class PlacementTaskController {
      */
     @PreAuthorize("@perm.has('menu.purchaseOrder.read')")
     @GetMapping
-    public BasicResponse list(@AuthenticationPrincipal UserDetail me,
-            @RequestParam(defaultValue = "true") boolean openOnly,
+    public BasicResponse list(@RequestParam(defaultValue = "true") boolean openOnly,
             @RequestParam(required = false) String type,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
@@ -72,42 +66,16 @@ public class PlacementTaskController {
         } catch (IllegalArgumentException e) {
             return new BasicResponse(400, I18n.t("placement.error.badType"), null);
         }
-        boolean all = perm.has(PurchaseOrderQueryService.SCOPE_ALL);
         Sort sort = openOnly ? Sort.by("deadlineAt").ascending().and(Sort.by("id").ascending())
                 : Sort.by("createdAt").descending().and(Sort.by("id").descending());
         PageRequest p = PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE), sort);
-        Long userId = me.getUser().getId();
-        Page<PlacementTaskView> result = service.list(userId, all, openOnly, orderType, p);
+        Page<PlacementTaskView> result = service.list(openOnly, orderType, p);
         return new BasicResponse(200, I18n.t("common.ok"), Map.of(
                 "content", result.getContent(),
                 "totalElements", result.getTotalElements(),
                 "totalPages", result.getTotalPages(),
                 "page", result.getNumber(),
-                "openCounts", service.openCounts(userId, all),
-                "canAssign", perm.has("menu.purchaseOrder.update")));
-    }
-
-    /** Users the caller can give a task to: themselves and their department colleagues. */
-    @PreAuthorize("@perm.has('menu.purchaseOrder.update')")
-    @GetMapping("/purchasers")
-    public BasicResponse purchasers(@AuthenticationPrincipal UserDetail me) {
-        List<Map<String, Object>> out = service.assignable(me.getUser().getId()).entrySet().stream()
-                .map(e -> Map.<String, Object>of("id", e.getKey(), "name", e.getValue()))
-                .toList();
-        return new BasicResponse(200, I18n.t("common.ok"), out);
-    }
-
-    /** Assigns (or re-assigns) an open task to the caller or a department colleague. */
-    @PreAuthorize("@perm.has('menu.purchaseOrder.update')")
-    @PostMapping("/{id}/assign")
-    public BasicResponse assign(@AuthenticationPrincipal UserDetail me, @PathVariable Long id,
-            @RequestBody PlacementAssignRequest body) {
-        try {
-            return new BasicResponse(200, I18n.t("common.ok"),
-                    service.assign(id, body == null ? null : body.assigneeId(), me.getUser().getId()));
-        } catch (PlacementException e) {
-            return new BasicResponse(e.getStatus(), e.getMessage(), null);
-        }
+                "openCounts", service.openCounts()));
     }
 
     /**
@@ -120,8 +88,7 @@ public class PlacementTaskController {
             @RequestBody PlacementCompleteRequest body) {
         try {
             return new BasicResponse(200, I18n.t("common.ok"), service.completeManually(id,
-                    body == null ? null : body.poNo(), me.getUser().getId(),
-                    perm.has(PurchaseOrderQueryService.SCOPE_ALL)));
+                    body == null ? null : body.poNo(), me.getUser().getId()));
         } catch (PlacementException e) {
             return new BasicResponse(e.getStatus(), e.getMessage(), null);
         }

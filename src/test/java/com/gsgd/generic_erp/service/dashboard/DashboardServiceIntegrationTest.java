@@ -150,11 +150,11 @@ class DashboardServiceIntegrationTest {
         audit("SO-4", "SUBMITTED", NOW.plusDays(1));
         audit("SO-5", "VERIFIED", NOW.minusDays(1));
 
-        placement("SO-5", PlacementTaskStatus.OPEN, NOW.minusHours(3), null, null); // overdue, unassigned
-        placement("SO-6", PlacementTaskStatus.OPEN, NOW.plusHours(5), WANG, null); // due soon
-        placement("SO-7", PlacementTaskStatus.OPEN, NOW.plusDays(2), WANG, null);
-        placement("SO-8", PlacementTaskStatus.DONE, NOW.minusDays(1), ZHAO, NOW.minusDays(2)); // on time
-        placement("SO-9", PlacementTaskStatus.DONE, NOW.minusDays(5), ZHAO, NOW.minusDays(4)); // late
+        placement("SO-5", PlacementTaskStatus.OPEN, NOW.minusHours(3), null); // overdue
+        placement("SO-6", PlacementTaskStatus.OPEN, NOW.plusHours(5), null); // due soon
+        placement("SO-7", PlacementTaskStatus.OPEN, NOW.plusDays(2), null);
+        placement("SO-8", PlacementTaskStatus.DONE, NOW.minusDays(1), NOW.minusDays(2)); // on time
+        placement("SO-9", PlacementTaskStatus.DONE, NOW.minusDays(5), NOW.minusDays(4)); // late
 
         Long poW = po("PO-W", WANG, PurchaseOrderStatus.PLACED);
         Long poZ = po("PO-Z", ZHAO, PurchaseOrderStatus.PARTIALLY_RECEIVED);
@@ -182,7 +182,6 @@ class DashboardServiceIntegrationTest {
         assertEquals(3, d.placement().open());
         assertEquals(1, d.placement().overdue());
         assertEquals(1, d.placement().dueSoon());
-        assertEquals(1, d.placement().unassigned());
         assertEquals(2, d.placement().doneLast30Days());
         assertEquals(0.5, d.placement().onTimeRate());
 
@@ -199,7 +198,6 @@ class DashboardServiceIntegrationTest {
         PurchasingDashboard d = service.purchasing(99L, true);
         assertTrue(d.allPurchasers());
         assertEquals(3, d.placement().open());
-        assertEquals(1, d.placement().unassigned());
         assertEquals(2, d.followUps().activeOrders());
         assertEquals(2, d.followUps().dueToday());
         assertEquals(1, d.followUps().missedLast7Days());
@@ -212,24 +210,20 @@ class DashboardServiceIntegrationTest {
         assertEquals("王采购", wang.name());
         assertEquals(1, wang.activeOrders());
         assertEquals(1, wang.missedLast7Days());
-        assertEquals(2, wang.openPlacements());
+        assertEquals(1, wang.openExceptions());
         assertEquals("zhao", d.byPurchaser().get(1).name(), "falls back to the username");
     }
 
     @Test
     void purchaserSeesOnlyTheirOwnWork() {
         PurchasingDashboard d = service.purchasing(WANG, false);
-        assertEquals(2, d.placement().open());
-        assertEquals(0, d.placement().overdue());
+        assertEquals(3, d.placement().open(), "placement tasks are not assigned: the whole department's");
+        assertEquals(1, d.placement().overdue());
         assertEquals(1, d.placement().dueSoon());
         assertEquals(1, d.followUps().activeOrders());
         assertEquals(1, d.followUps().dueToday());
         assertEquals(1, d.exceptions().open());
         assertTrue(d.byPurchaser().isEmpty());
-        assertEquals(List.of("PO-W"), d.dueFollowUps().stream().map(PurchasingDashboard.FollowUpRow::poNo).toList());
-        assertEquals(1, d.dueFollowUps().get(0).daysLeft());
-        assertEquals(List.of("SO-6", "SO-7"),
-                d.openPlacements().stream().map(PmcDashboard.PlacementRow::orderNo).toList());
     }
 
     private void customerOrder(String no, boolean closed, LocalDateTime seen) {
@@ -249,11 +243,11 @@ class DashboardServiceIntegrationTest {
         audits.save(t);
     }
 
-    private void placement(String orderNo, PlacementTaskStatus status, LocalDateTime deadline, Long assignee,
+    private void placement(String orderNo, PlacementTaskStatus status, LocalDateTime deadline,
             LocalDateTime doneAt) {
         placements.save(PlacementTask.builder().auditTaskId(UUID.randomUUID().toString()).auditRound(1)
                 .orderNo(orderNo).auditResult("PASS").auditVerifiedAt(deadline.minusDays(2)).deadlineAt(deadline)
-                .status(status).assigneeId(assignee).doneAt(doneAt).createdAt(NOW.minusDays(10)).build());
+                .status(status).doneAt(doneAt).createdAt(NOW.minusDays(10)).build());
     }
 
     private Long po(String no, Long purchaser, PurchaseOrderStatus status) {

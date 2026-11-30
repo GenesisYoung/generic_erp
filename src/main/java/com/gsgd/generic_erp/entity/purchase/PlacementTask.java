@@ -32,7 +32,9 @@ import lombok.ToString;
  * P...). One row per (source, source document, order). Older rows came from order audits
  * ({@code source = ORDER_AUDIT}, one row per verified audit round).
  * <p>
- * The purchasing manager assigns a purchaser. The task closes by itself when
+ * The task belongs to the purchasing department as a whole: purchase orders
+ * get their purchaser in the old ERP, so tasks are not assigned here (removed
+ * 2026-11-30). The task closes by itself when
  * the old ERP shows the first purchase order linked to the order
  * ({@code doneSource = LINKED_PO}), or when someone enters the PO number by
  * hand ({@code MANUAL}).
@@ -41,7 +43,6 @@ import lombok.ToString;
 @Table(name = "po_placement_task_tb", indexes = {
         @Index(name = "uq_placement_audit_task", columnList = "audit_task_id", unique = true),
         @Index(name = "idx_placement_status_deadline", columnList = "status, deadline_at"),
-        @Index(name = "idx_placement_assignee", columnList = "assignee_id, status"),
         @Index(name = "idx_placement_order_no", columnList = "order_no"),
         @Index(name = "uq_placement_source_doc", columnList = "source, source_no, order_no", unique = true),
         @Index(name = "idx_placement_type_status", columnList = "order_type, status")
@@ -112,16 +113,6 @@ public class PlacementTask {
     @Enumerated(EnumType.STRING)
     @Column(name = "status", length = 16, nullable = false)
     private PlacementTaskStatus status;
-
-    /** user_tb.id of the purchaser; null until the manager assigns one. */
-    @Column(name = "assignee_id")
-    private Long assigneeId;
-
-    @Column(name = "assigned_by")
-    private Long assignedBy;
-
-    @Column(name = "assigned_at")
-    private LocalDateTime assignedAt;
 
     @Column(name = "done_at")
     private LocalDateTime doneAt;
