@@ -290,11 +290,11 @@ class PlacementTaskIntegrationTest {
         assertEquals(PlacementTask.SOURCE_SAMPLE_OFF, old.getDoneSource());
         assertTrue(tasks.findAll().stream().noneMatch(t -> t.getOrderNo().equals("R261113002")));
 
-        var page = service.list(COLLEAGUE, true, false, PlacementOrderType.SAMPLE, PageRequest.of(0, 20,
+        var page = service.list(false, PlacementOrderType.SAMPLE, PageRequest.of(0, 20,
                 Sort.by("id")));
         assertEquals(List.of("26394-W53"), page.getContent().stream().map(PlacementTaskView::orderNo).toList(),
                 "the page lists production orders only, whatever section is asked for");
-        assertEquals(Map.of(PlacementOrderType.PRODUCTION, 1L), service.openCounts(COLLEAGUE, true));
+        assertEquals(Map.of(PlacementOrderType.PRODUCTION, 1L), service.openCounts());
     }
 
     @Test
