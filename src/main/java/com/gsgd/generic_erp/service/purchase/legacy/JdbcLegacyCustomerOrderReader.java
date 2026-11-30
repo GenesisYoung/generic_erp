@@ -56,7 +56,18 @@ public class JdbcLegacyCustomerOrderReader implements LegacyCustomerOrderReader 
                         integer(rs, "line_count"),
                         decimal(rs, "total_qty"),
                         rs.getInt("legacy_audited") != 0,
-                        rs.getInt("closed") != 0));
+                        rs.getInt("closed") != 0,
+                        flag(rs, "mrp_done")));
+    }
+
+    /** An optional 0/1 column: false when the query does not return it. */
+    private static boolean flag(ResultSet rs, String column) throws SQLException {
+        try {
+            rs.findColumn(column);
+        } catch (SQLException missing) {
+            return false;
+        }
+        return rs.getInt(column) != 0;
     }
 
     private static String trim(String s) {

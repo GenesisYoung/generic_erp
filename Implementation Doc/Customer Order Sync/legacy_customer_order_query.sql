@@ -18,7 +18,13 @@
    Output columns (names are required by the reader):
      legacy_id, order_no, customer_code, customer_name, order_date,
      delivery_date, sales_code, line_count, total_qty, legacy_audited (0/1),
-     closed (0/1)
+     closed (0/1); optional mrp_done (0/1, added 2026-11-30)
+
+   mrp_done: the order audit comes before MRP, so an order that MRP has
+   already run for leaves the 待评审客户订单 list. Assumed (to be confirmed with
+   legacy_mrp_status_check.sql): MRP makes the purchase plan, so "MRP done" =
+   a purchase plan line points at one of the order's lines
+   (PLANORDER2.FROMORDERI = ORDCORD2.ERI).
    ============================================================================ */
 SELECT
     RTRIM(h.ERI)                                          AS legacy_id,
@@ -31,7 +37,8 @@ SELECT
     l.line_count                                          AS line_count,
     h.QTY                                                 AS total_qty,
     CASE WHEN ISNULL(h.SCRUTINY, '') <> '' THEN 1 ELSE 0 END AS legacy_audited,
-    CASE WHEN h.CLOSETYPE <> 0 THEN 1 ELSE 0 END          AS closed
+    CASE WHEN h.CLOSETYPE <> 0 THEN 1 ELSE 0 END          AS closed,
+    CASE WHEN mrp.plan_line IS NOT NULL THEN 1 ELSE 0 END AS mrp_done
 FROM ORDCORD1 h WITH (NOLOCK)
 LEFT JOIN (
     SELECT MASTERI, COUNT(*) AS line_count
@@ -39,6 +46,12 @@ LEFT JOIN (
     GROUP BY MASTERI
 ) l ON l.MASTERI = h.ERI
 LEFT JOIN CUSTOMER c WITH (NOLOCK) ON c.CODE = h.CUST
+OUTER APPLY (
+    SELECT TOP 1 p.ERI AS plan_line
+    FROM ORDCORD2 cl WITH (NOLOCK)
+    JOIN PLANORDER2 p WITH (NOLOCK) ON p.FROMORDERI = cl.ERI
+    WHERE cl.MASTERI = h.ERI
+) mrp
 WHERE h.SDATE >= :since
   AND h.CODE IS NOT NULL
 ORDER BY h.SDATE, h.CODE;

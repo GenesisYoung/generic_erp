@@ -28,7 +28,7 @@ public class CustomerOrderQueryService {
     private final CustomerOrderRepository orderRepository;
     private final AuditTaskRepository auditTaskRepository;
 
-    /** Open orders with no order audit yet. */
+    /** Open orders not through MRP yet and with no order audit yet. */
     public Page<CustomerOrderView> pending(Pageable pageable) {
         return withAudit(orderRepository.findPendingReview(pageable));
     }

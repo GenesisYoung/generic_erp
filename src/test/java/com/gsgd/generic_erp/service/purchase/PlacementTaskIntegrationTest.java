@@ -40,6 +40,8 @@ import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
 import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
 import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
+import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 
@@ -238,12 +240,19 @@ class PlacementTaskIntegrationTest {
         sink.events.clear();
         legacy.rows.clear();
         clock.set(LocalDateTime.of(2026, 11, 20, 9, 0));
+        sampleTasks(false);
+    }
+
+    private void sampleTasks(boolean enabled) {
+        PlacementTaskService target = AopTestUtils.getTargetObject(service);
+        ReflectionTestUtils.setField(target, "sampleTasksEnabled", enabled);
     }
 
     // ----- trigger CONFIRMATION: old-ERP purchase applications / plans ----------
 
     @Test
     void applicationsAndPlansWithoutAPoMakeTasksInTheirOwnSection() {
+        sampleTasks(true);
         LocalDateTime d = LocalDateTime.of(2026, 11, 19, 10, 0);
         legacy.rows.put(PlacementOrderType.SAMPLE, List.of(
                 row("R261113001", d, false, "26256样品单 FL36-400W 驱动", null),
@@ -285,6 +294,33 @@ class PlacementTaskIntegrationTest {
                 e.contentText().render(Locale.SIMPLIFIED_CHINESE));
 
         assertEquals(0, service.runOnce().created(), "each document is turned into a task once");
+    }
+
+    @Test
+    void sampleOrdersAreLeftOutWhileSampleTasksAreOff() {
+        LocalDateTime d = LocalDateTime.of(2026, 11, 19, 10, 0);
+        sampleTasks(true);
+        legacy.rows.put(PlacementOrderType.SAMPLE, List.of(row("R261113001", d, false, "26256样品单", null)));
+        service.runOnce();
+        assertEquals(1, tasks.count(), "made while sample tasks were on");
+
+        sampleTasks(false);
+        legacy.rows.put(PlacementOrderType.SAMPLE, List.of(row("R261113001", d, false, "26256样品单", null),
+                row("R261113002", d, false, "26257样品单", null)));
+        legacy.rows.put(PlacementOrderType.PRODUCTION, List.of(row("26394-W53", d, false, null, null)));
+        var r = service.runOnce();
+        assertEquals(1, r.created(), "only the production order makes a task");
+        PlacementTask old = tasks.findAll().stream().filter(t -> t.getOrderNo().equals("R261113001"))
+                .findFirst().orElseThrow();
+        assertEquals(PlacementTaskStatus.SKIPPED, old.getStatus(), "the open sample task is closed");
+        assertEquals(PlacementTask.SOURCE_SAMPLE_OFF, old.getDoneSource());
+        assertTrue(tasks.findAll().stream().noneMatch(t -> t.getOrderNo().equals("R261113002")));
+
+        var page = service.list(COLLEAGUE, true, false, PlacementOrderType.SAMPLE, PageRequest.of(0, 20,
+                Sort.by("id")));
+        assertEquals(List.of("26394-W53"), page.getContent().stream().map(PlacementTaskView::orderNo).toList(),
+                "the page lists production orders only, whatever section is asked for");
+        assertEquals(Map.of(PlacementOrderType.PRODUCTION, 1L), service.openCounts(COLLEAGUE, true));
     }
 
     @Test

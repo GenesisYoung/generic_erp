@@ -100,6 +100,9 @@ erp:
       # Falls back to ORDER_AUDIT while neither query is set or the old ERP is off.
       # ORDER_AUDIT: one task per PMC order review PASS (the behaviour before 2026-11-25).
       trigger: ${ERP_PLACEMENT_TRIGGER:CONFIRMATION}
+      # Sample-order tasks (purchase applications, sample-query below). Off since 2026-11-30: the
+      # placement page shows production orders only. While off, open sample tasks close as SKIPPED.
+      sample-tasks-enabled: ${ERP_PLACEMENT_SAMPLE_TASKS:false}
     quotation:
       # 报价方案: a BOM line counts as packaging when its material class (PRODUCT.CLAS) starts with one
       # of these (3xx = packaging in PRODCLAS, checked 2026-11-24), unless it comes from a packaging BOM.
@@ -470,6 +473,11 @@ erp:
       # New customer orders (ORDCORD1) -> PMC notification + 待评审客户订单 page.
       # Source and assumptions: Implementation Doc/Customer Order Sync/legacy_customer_order_query.sql
       # Override the query with ERP_LEGACY_CUSTOMERORDER_QUERY if needed (same aliases required).
+      # mrp_done (optional, 0/1): MRP has already run for the order. Such orders leave the
+      # 待评审客户订单 list, because the order audit comes before MRP (decided 2026-11-30).
+      # ASSUMPTION to confirm: MRP is what makes the purchase plan, so "MRP done" = a purchase
+      # plan line exists for one of the order's lines (PLANORDER2.FROMORDERI = ORDCORD2.ERI,
+      # filled on 2,682/2,735 plan lines in the 2026-11-20 check).
       sync-cron: ${LEGACY_ERP_CO_SYNC_CRON:0 */15 * * * *}
       lookback-days: 60
       batch-limit: 2000
@@ -486,7 +494,8 @@ erp:
             l.line_count                                          AS line_count,
             h.QTY                                                 AS total_qty,
             CASE WHEN ISNULL(h.SCRUTINY, '') <> '' THEN 1 ELSE 0 END AS legacy_audited,
-            CASE WHEN h.CLOSETYPE <> 0 THEN 1 ELSE 0 END          AS closed
+            CASE WHEN h.CLOSETYPE <> 0 THEN 1 ELSE 0 END          AS closed,
+            CASE WHEN mrp.plan_line IS NOT NULL THEN 1 ELSE 0 END AS mrp_done
         FROM ORDCORD1 h WITH (NOLOCK)
         LEFT JOIN (
             SELECT MASTERI, COUNT(*) AS line_count
@@ -494,6 +503,12 @@ erp:
             GROUP BY MASTERI
         ) l ON l.MASTERI = h.ERI
         LEFT JOIN CUSTOMER c WITH (NOLOCK) ON c.CODE = h.CUST
+        OUTER APPLY (
+            SELECT TOP 1 p.ERI AS plan_line
+            FROM ORDCORD2 cl WITH (NOLOCK)
+            JOIN PLANORDER2 p WITH (NOLOCK) ON p.FROMORDERI = cl.ERI
+            WHERE cl.MASTERI = h.ERI
+        ) mrp
         WHERE h.SDATE >= :since
           AND h.CODE IS NOT NULL
         ORDER BY h.SDATE, h.CODE
