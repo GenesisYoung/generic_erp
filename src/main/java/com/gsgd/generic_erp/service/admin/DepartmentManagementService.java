@@ -67,22 +67,39 @@ public class DepartmentManagementService {
         return new BasicPageResponse<>(dto, page);
     }
 
-    /** Creates a department (id == null) or renames/updates an existing one. */
+    /**
+     * Creates a department (id == null) or edits an existing one (name, value,
+     * parent). The name is required and must be unique among departments; a
+     * department cannot be its own parent.
+     */
     public SimpleResponse saveOrUpdate(DepartmentDTO dto) {
+        String name = dto.getDeptName() == null ? null : dto.getDeptName().trim();
+        if (name == null || name.isEmpty()) {
+            return new SimpleResponse(400, I18n.t("dept.error.nameRequired"));
+        }
         if (dto.getId() == null) {
-            if (departmentRepository.existsByDeptName(dto.getDeptName())) {
+            if (departmentRepository.existsByDeptName(name)) {
                 return new SimpleResponse(201, I18n.t("common.error.nameDuplicated"));
             }
             departmentRepository.save(Department.builder()
-                    .deptName(dto.getDeptName())
+                    .deptName(name)
                     .val(dto.getVal())
                     .parentId(dto.getParentId())
                     .createDate(LocalDate.now())
                     .build());
             return new SimpleResponse(200, "");
         }
-        Department dept = departmentRepository.findById(dto.getId()).orElseThrow();
-        dept.setDeptName(dto.getDeptName());
+        Department dept = departmentRepository.findById(dto.getId()).orElse(null);
+        if (dept == null) {
+            return new SimpleResponse(404, I18n.t("dept.error.notFound"));
+        }
+        if (departmentRepository.existsByDeptNameIgnoreCaseAndIdNot(name, dept.getId())) {
+            return new SimpleResponse(201, I18n.t("common.error.nameDuplicated"));
+        }
+        if (dept.getId().equals(dto.getParentId())) {
+            return new SimpleResponse(400, I18n.t("dept.error.selfParent"));
+        }
+        dept.setDeptName(name);
         dept.setVal(dto.getVal());
         dept.setParentId(dto.getParentId());
         departmentRepository.save(dept);

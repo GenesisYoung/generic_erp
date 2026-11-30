@@ -18,6 +18,9 @@ public interface DepartmentRepository extends JpaRepository<Department, Long> {
 
     boolean existsByDeptName(String deptName);
 
+    /** Whether another department (not {@code id}) already uses this name. */
+    boolean existsByDeptNameIgnoreCaseAndIdNot(String deptName, Long id);
+
     /** All root departments (parent_id IS NULL). */
     List<Department> findByParentIdIsNull();
 
