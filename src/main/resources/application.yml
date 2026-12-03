@@ -106,6 +106,12 @@ erp:
       # Order numbers of sample orders that come as purchase plans (YTSC-26027). Open tasks made for
       # them before 2026-11-30 close as SKIPPED too; comma separated, ignoring case.
       sample-order-prefixes: ${ERP_PLACEMENT_SAMPLE_ORDER_PREFIXES:YTS}
+    tracking:
+      # 采购订单跟踪: read-only purchase order progress for other departments (PMC etc.),
+      # permission menu.purchaseTracking.read. Purchase orders whose number starts with one of
+      # these are sample orders and are listed only to holders of data.purchaseOrder.sample
+      # (purchasers, decided 2026-12-01); comma separated, ignoring case.
+      sample-po-prefixes: ${ERP_TRACKING_SAMPLE_PO_PREFIXES:YP}
     quotation:
       # 报价方案: a BOM line counts as packaging when its material class (PRODUCT.CLAS) starts with one
       # of these (3xx = packaging in PRODCLAS, checked 2026-11-24), unless it comes from a packaging BOM.

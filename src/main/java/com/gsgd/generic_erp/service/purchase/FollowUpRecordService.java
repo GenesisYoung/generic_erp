@@ -191,16 +191,23 @@ public class FollowUpRecordService {
 
     /** The order, its checkpoints and its records. Empty when not visible. */
     public Optional<PurchaseOrderFollowUps> followUps(Long userId, Long purchaseOrderId) {
-        return queryService.find(userId, purchaseOrderId).map(po -> {
-            List<FollowUpRecord> records = recordRepository.findByPurchaseOrderIdOrderByFollowedUpAtDesc(po.getId());
-            Map<Long, String> names = namesOf(records.stream().map(FollowUpRecord::getRecordedBy).toList());
-            List<PurchaseOrderLine> lines = lineRepository
-                    .findByPurchaseOrderIdOrderByLineNoAsc(po.getId());
-            return new PurchaseOrderFollowUps(po,
-                    checkpointRepository.findByPurchaseOrderIdOrderBySeqAsc(po.getId()),
-                    records.stream().map(r -> FollowUpRecordView.of(r, names.get(r.getRecordedBy()))).toList(),
-                    series(po, lines), lines);
-        });
+        return queryService.find(userId, purchaseOrderId).map(this::followUpsOf);
+    }
+
+    /**
+     * The order's checkpoints, records, task series and lines, with no
+     * visibility check: the caller has already decided the order may be seen
+     * (the read-only tracking page has its own rule).
+     */
+    public PurchaseOrderFollowUps followUpsOf(PurchaseOrder po) {
+        List<FollowUpRecord> records = recordRepository.findByPurchaseOrderIdOrderByFollowedUpAtDesc(po.getId());
+        Map<Long, String> names = namesOf(records.stream().map(FollowUpRecord::getRecordedBy).toList());
+        List<PurchaseOrderLine> lines = lineRepository
+                .findByPurchaseOrderIdOrderByLineNoAsc(po.getId());
+        return new PurchaseOrderFollowUps(po,
+                checkpointRepository.findByPurchaseOrderIdOrderBySeqAsc(po.getId()),
+                records.stream().map(r -> FollowUpRecordView.of(r, names.get(r.getRecordedBy()))).toList(),
+                series(po, lines), lines);
     }
 
     /** The order's task series: the main one first, then each plan group's, by group name. */
