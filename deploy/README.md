@@ -16,7 +16,8 @@ flowchart LR
   address, and nginx forwards it to the backend. Same origin means no CORS errors, and the refresh
   cookie (path `/api/auth`) works.
 - `db/init/01-schema-and-seed.sql` creates every table and the seed data. MySQL runs it **once**,
-  the first time the `db-data` volume is empty.
+  the first time the `db-data` volume is empty. Later `db/init/02-*.sql` files (for example
+  `02-gm-dashboard.sql`) run right after it, in file name order.
 - The old ERP is not a container. Set `LEGACY_ERP_*` in `.env` to switch the sync on.
 
 ## Ports and names (safe next to other Compose stacks)

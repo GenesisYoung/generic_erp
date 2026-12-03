@@ -1,8 +1,11 @@
 package com.gsgd.generic_erp.service.dashboard;
 
 import java.time.Clock;
+import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
+import java.time.temporal.TemporalAdjusters;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -16,6 +19,7 @@ import java.util.TreeMap;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.gsgd.generic_erp.dto.dashboard.GmDashboard;
 import com.gsgd.generic_erp.dto.dashboard.PmcDashboard;
 import com.gsgd.generic_erp.dto.dashboard.PurchasingDashboard;
 import com.gsgd.generic_erp.entity.auth.User;
@@ -32,7 +36,7 @@ import jakarta.persistence.TypedQuery;
 import lombok.RequiredArgsConstructor;
 
 /**
- * Read-only numbers for the PMC and purchasing dashboards. Everything is
+ * Read-only numbers for the PMC, purchasing and general manager dashboards. Everything is
  * counted in the database when asked (a few dozen small queries), so the
  * numbers are always current and there is nothing to keep in sync.
  */
@@ -50,6 +54,10 @@ public class DashboardService {
     private static final List<PurchaseOrderStatus> PO_ACTIVE = List.of(PurchaseOrderStatus.PLACED,
             PurchaseOrderStatus.PARTIALLY_RECEIVED);
     private static final String CUSTOMER_ORDER_SYNC_KEY = "CUSTOMER_ORDER";
+    private static final String PURCHASE_ORDER_SYNC_KEY = "PURCHASE_ORDER";
+    static final int AT_RISK_HORIZON_DAYS = 7;
+    private static final List<PurchaseExceptionSeverity> SERIOUS = List.of(PurchaseExceptionSeverity.URGENT,
+            PurchaseExceptionSeverity.HIGH);
 
     private final EntityManager em;
     private final UserRepository userRepository;
@@ -157,6 +165,117 @@ public class DashboardService {
                 new PurchasingDashboard.FollowUps(activeOrders, dueToday, missed7),
                 new PurchasingDashboard.Exceptions(excOpen, excUrgent),
                 all ? byPurchaser(now) : List.of());
+    }
+
+    // ----- general manager -----------------------------------------------------
+
+    /** The six decision-level parts of the general manager dashboard. */
+    public GmDashboard generalManager() {
+        LocalDateTime now = LocalDateTime.now(clock);
+        LocalDate today = now.toLocalDate();
+
+        // 1. customer orders at risk
+        List<Object[]> risk = rows("""
+                select c.orderNo, c.customerName, c.deliveryDate, count(distinct po.id)
+                from CustomerOrder c, PoCustomerLink l, PurchaseOrder po
+                where c.legacyClosed = false and c.deliveryDate is not null and c.deliveryDate <= :horizon
+                  and l.customerOrderNo = c.orderNo and po.externalPoNo = l.poNo and po.status in :active
+                  and po.expectedDeliveryDate is not null
+                  and (po.expectedDeliveryDate < :today or po.expectedDeliveryDate > c.deliveryDate)
+                group by c.orderNo, c.customerName, c.deliveryDate
+                order by c.deliveryDate, c.orderNo""",
+                Map.of("horizon", today.plusDays(AT_RISK_HORIZON_DAYS), "active", PO_ACTIVE, "today", today));
+        List<GmDashboard.AtRiskRow> riskRows = risk.stream().limit(LIST_SIZE)
+                .map(r -> new GmDashboard.AtRiskRow((String) r[0], (String) r[1], (LocalDate) r[2], (Long) r[3]))
+                .toList();
+
+        // 2. overdue purchase orders
+        Map<String, Object> overdueParams = Map.of("active", PO_ACTIVE, "today", today);
+        String overdueWhere = " where po.status in :active and po.expectedDeliveryDate < :today";
+        long activePos = count("select count(po) from PurchaseOrder po where po.status in :active",
+                Map.of("active", PO_ACTIVE));
+        long overduePos = count("select count(po) from PurchaseOrder po" + overdueWhere, overdueParams);
+        TypedQuery<Object[]> sq = em.createQuery("""
+                select coalesce(po.supplierName, po.supplierCode), count(po), min(po.expectedDeliveryDate)
+                from PurchaseOrder po""" + overdueWhere + """
+                 group by coalesce(po.supplierName, po.supplierCode)
+                order by count(po) desc, min(po.expectedDeliveryDate)""", Object[].class);
+        bind(sq, overdueParams);
+        List<GmDashboard.SupplierRow> suppliers = sq.setMaxResults(LIST_SIZE).getResultList().stream()
+                .map(r -> new GmDashboard.SupplierRow((String) r[0], (Long) r[1],
+                        ChronoUnit.DAYS.between((LocalDate) r[2], today)))
+                .toList();
+
+        // 3. serious exceptions
+        Map<String, Object> serious = Map.of("open", EXC_OPEN, "sev", SERIOUS);
+        String seriousWhere = " from PurchaseException e where e.status in :open and e.severity in :sev";
+        long excOpen = count("select count(e)" + seriousWhere, serious);
+        long excUrgent = count("select count(e)" + seriousWhere + " and e.severity = :urgent",
+                with(serious, "urgent", PurchaseExceptionSeverity.URGENT));
+        long excPending = count("select count(e)" + seriousWhere + " and e.status = :pending",
+                with(serious, "pending", PurchaseExceptionStatus.PENDING_APPROVAL));
+        TypedQuery<LocalDateTime> oq = em.createQuery("select min(e.reportedAt)" + seriousWhere,
+                LocalDateTime.class);
+        bind(oq, serious);
+        LocalDateTime oldest = oq.getSingleResult();
+
+        // 4. order flow
+        LocalDateTime monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).atStartOfDay();
+        long newThisWeek = count("select count(c) from CustomerOrder c where c.firstSeenAt >= :d",
+                Map.of("d", monday));
+        long noAudit = count("""
+                select count(c) from CustomerOrder c where c.legacyClosed = false and c.legacyMrpDone = false
+                  and not exists (select 1 from AuditTaskEntity t where t.orderNumber = c.orderNo)""", Map.of());
+        long auditsOpen = count("select count(t) from AuditTaskEntity t where t.status not in :closed",
+                Map.of("closed", AUDIT_CLOSED));
+        long auditsOverdue = count("select count(t) from AuditTaskEntity t where t.status not in :closed"
+                + " and t.effectiveDueAt < :now", Map.of("closed", AUDIT_CLOSED,
+                        "now", now.atZone(clock.getZone()).toInstant()));
+        PurchasingDashboard.Placement p = placement(now);
+
+        // 5. discipline: last 30 days against the 30 days before
+        GmDashboard.Discipline discipline = new GmDashboard.Discipline(
+                onTimeRate(now.minusDays(30), now), onTimeRate(now.minusDays(60), now.minusDays(30)),
+                missedRate(today.minusDays(30), today), missedRate(today.minusDays(60), today.minusDays(30)));
+
+        // 6. data freshness
+        List<GmDashboard.SyncRow> syncs = java.util.stream.Stream.of(PURCHASE_ORDER_SYNC_KEY, CUSTOMER_ORDER_SYNC_KEY)
+                .map(k -> {
+                    LegacySyncState s = em.find(LegacySyncState.class, k);
+                    return new GmDashboard.SyncRow(k, s == null ? null : s.getLastRunAt(),
+                            s == null ? null : s.getLastStatus());
+                })
+                .toList();
+
+        return new GmDashboard(now,
+                new GmDashboard.AtRisk(risk.size(), AT_RISK_HORIZON_DAYS, riskRows),
+                new GmDashboard.OverduePurchaseOrders(overduePos, activePos, suppliers),
+                new GmDashboard.SeriousExceptions(excOpen, excUrgent, excPending,
+                        oldest == null ? null : ChronoUnit.DAYS.between(oldest.toLocalDate(), today),
+                        urgentExceptions()),
+                new GmDashboard.Flow(newThisWeek, noAudit + auditsOpen, auditsOverdue, p.open(), p.overdue(),
+                        activePos, overduePos),
+                discipline, syncs);
+    }
+
+    /** Placement tasks done in [from, to) closed by their deadline, 0..1; null when none were done. */
+    private Double onTimeRate(LocalDateTime from, LocalDateTime to) {
+        Map<String, Object> params = Map.of("done", PlacementTaskStatus.DONE, "from", from, "to", to);
+        String where = " from PlacementTask p where p.status = :done and p.doneAt >= :from and p.doneAt < :to";
+        long done = count("select count(p)" + where, params);
+        long onTime = count("select count(p)" + where + " and p.doneAt <= p.deadlineAt", params);
+        return done == 0 ? null : (double) onTime / done;
+    }
+
+    /** Checkpoints whose window ended in (from, to] that were MISSED, out of DONE + MISSED; null when none. */
+    private Double missedRate(LocalDate from, LocalDate to) {
+        Map<String, Object> params = Map.of("from", from, "to", to);
+        String where = " from FollowUpCheckpoint c where c.windowEnd > :from and c.windowEnd <= :to";
+        long missed = count("select count(c)" + where + " and c.status = :s",
+                with(params, "s", CheckpointStatus.MISSED));
+        long done = count("select count(c)" + where + " and c.status = :s",
+                with(params, "s", CheckpointStatus.DONE));
+        return missed + done == 0 ? null : (double) missed / (missed + done);
     }
 
     // ----- shared parts -------------------------------------------------------

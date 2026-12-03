@@ -36,10 +36,12 @@ import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 
+import com.gsgd.generic_erp.dto.dashboard.GmDashboard;
 import com.gsgd.generic_erp.dto.dashboard.PmcDashboard;
 import com.gsgd.generic_erp.dto.dashboard.PurchasingDashboard;
 import com.gsgd.generic_erp.entity.auth.User;
 import com.gsgd.generic_erp.entity.customer.CustomerOrder;
+import com.gsgd.generic_erp.entity.customer.PoCustomerLink;
 import com.gsgd.generic_erp.entity.purchase.FollowUpCheckpoint;
 import com.gsgd.generic_erp.entity.purchase.PlacementTask;
 import com.gsgd.generic_erp.entity.purchase.PurchaseException;
@@ -55,6 +57,7 @@ import com.gsgd.generic_erp.pmc.AuditTaskEntity;
 import com.gsgd.generic_erp.pmc.AuditTaskRepository;
 import com.gsgd.generic_erp.repository.auth.UserRepository;
 import com.gsgd.generic_erp.repository.customer.CustomerOrderRepository;
+import com.gsgd.generic_erp.repository.customer.PoCustomerLinkRepository;
 import com.gsgd.generic_erp.repository.purchase.FollowUpCheckpointRepository;
 import com.gsgd.generic_erp.repository.purchase.PlacementTaskRepository;
 import com.gsgd.generic_erp.repository.purchase.PurchaseExceptionRepository;
@@ -133,9 +136,12 @@ class DashboardServiceIntegrationTest {
     PurchaseOrderRepository orders;
     @Autowired
     FollowUpCheckpointRepository checkpoints;
+    @Autowired
+    PoCustomerLinkRepository links;
 
     @BeforeEach
     void setUp() {
+        links.deleteAll();
         checkpoints.deleteAll();
         exceptions.deleteAll();
         orders.deleteAll();
@@ -224,6 +230,77 @@ class DashboardServiceIntegrationTest {
         assertEquals(1, d.followUps().dueToday());
         assertEquals(1, d.exceptions().open());
         assertTrue(d.byPurchaser().isEmpty());
+    }
+
+    @Test
+    void generalManagerSeesOnlyDecisionNumbers() {
+        // POs for the general manager: PO-W late (expected 2 days ago), PO-Z due after SO-R's delivery date
+        PurchaseOrder w = orders.findAll().stream().filter(o -> o.getExternalPoNo().equals("PO-W")).findFirst()
+                .orElseThrow();
+        w.setExpectedDeliveryDate(TODAY.minusDays(2));
+        w.setSupplierName("Supplier A");
+        orders.save(w);
+        PurchaseOrder z = orders.findAll().stream().filter(o -> o.getExternalPoNo().equals("PO-Z")).findFirst()
+                .orElseThrow();
+        z.setExpectedDeliveryDate(TODAY.plusDays(10));
+        orders.save(z);
+        Long onTime = po("PO-OK", WANG, PurchaseOrderStatus.PLACED);
+        PurchaseOrder ok = orders.findById(onTime).orElseThrow();
+        ok.setExpectedDeliveryDate(TODAY.plusDays(1));
+        orders.save(ok);
+
+        dueOrder("SO-R", TODAY.plusDays(3)); // PO-Z arrives after delivery, PO-W overdue -> 2 late POs
+        dueOrder("SO-S", TODAY.plusDays(20)); // too far away
+        dueOrder("SO-T", TODAY.plusDays(5)); // only PO-OK, which is fine
+        link("SO-R", "PO-W");
+        link("SO-R", "PO-Z");
+        link("SO-S", "PO-W");
+        link("SO-T", "PO-OK");
+
+        GmDashboard d = service.generalManager();
+
+        assertEquals(1, d.atRisk().count());
+        GmDashboard.AtRiskRow r = d.atRisk().top().get(0);
+        assertEquals("SO-R", r.orderNo());
+        assertEquals(2, r.latePurchaseOrders());
+
+        assertEquals(3, d.overduePurchaseOrders().active());
+        assertEquals(1, d.overduePurchaseOrders().overdue());
+        assertEquals("Supplier A", d.overduePurchaseOrders().topSuppliers().get(0).supplier());
+        assertEquals(2, d.overduePurchaseOrders().topSuppliers().get(0).maxDaysLate());
+
+        assertEquals(2, d.exceptions().open());
+        assertEquals(1, d.exceptions().urgent());
+        assertEquals(0, d.exceptions().pendingApproval());
+        assertEquals(1L, d.exceptions().oldestOpenDays());
+
+        // SO-R/S/T were first seen today (a Friday), SO-1 too; SO-2/3 three days ago (Tuesday)
+        assertEquals(6, d.flow().newThisWeek());
+        assertEquals(4 + 2, d.flow().inReview(), "4 open orders without an audit + 2 open audits");
+        assertEquals(1, d.flow().reviewOverdue());
+        assertEquals(3, d.flow().toPlace());
+        assertEquals(1, d.flow().placeOverdue());
+
+        assertEquals(0.5, d.discipline().onTimePlacement());
+        assertNull(d.discipline().onTimePlacementBefore());
+        assertEquals(1.0, d.discipline().missedFollowUps(), "1 missed, 0 done in the last 30 days");
+        assertNull(d.discipline().missedFollowUpsBefore());
+
+        assertEquals(List.of("PURCHASE_ORDER", "CUSTOMER_ORDER"),
+                d.syncs().stream().map(GmDashboard.SyncRow::key).toList());
+        assertNull(d.syncs().get(0).status());
+    }
+
+    private void dueOrder(String no, LocalDate delivery) {
+        customerOrders.save(CustomerOrder.builder().legacyId("E-" + no).orderNo(no).orderDate(TODAY)
+                .deliveryDate(delivery).customerName("C-" + no).legacyAudited(false).legacyClosed(false)
+                .firstSeenAt(NOW).lastSyncedAt(NOW).build());
+    }
+
+    private void link(String orderNo, String poNo) {
+        links.save(PoCustomerLink.builder().customerOrderLegacyId("E-" + orderNo).customerOrderNo(orderNo)
+                .customerLineLegacyId("L-" + orderNo + poNo).poNo(poNo).poDate(TODAY.minusDays(10))
+                .firstSeenAt(NOW).build());
     }
 
     private void customerOrder(String no, boolean closed, LocalDateTime seen) {
