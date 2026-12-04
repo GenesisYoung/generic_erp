@@ -77,6 +77,10 @@ import lombok.RequiredArgsConstructor;
  * </ol>
  * Tasks are not assigned to a purchaser here (removed 2026-11-30): purchase
  * orders get their purchaser in the old ERP, and the PO sync reads it.
+ * <p>
+ * Sample-order tasks are seen only by holders of {@value #SAMPLE_PERMISSION}
+ * (the purchasing department; decided 2026-12-01): PMC staff see production
+ * orders only, on the page and on their dashboard.
  */
 @Service
 @RequiredArgsConstructor
@@ -86,6 +90,11 @@ public class PlacementTaskService {
     /** The one role of the purchasing department. */
     static final String PURCHASER_ROLE = "purchaser";
     static final String BIZ_TYPE = "PLACEMENT_TASK";
+    /**
+     * Permission to see sample-order tasks (SAMPLE). Granted to the purchaser
+     * role by V16; PMC does not hold it, so PMC never sees sample orders.
+     */
+    public static final String SAMPLE_PERMISSION = "data.purchaseOrder.sample";
     private static final List<PlacementTaskStatus> OPEN_ONLY = List.of(PlacementTaskStatus.OPEN);
     private static final List<PlacementTaskStatus> OPEN_AND_DONE = List.of(PlacementTaskStatus.OPEN,
             PlacementTaskStatus.DONE);
@@ -113,12 +122,13 @@ public class PlacementTaskService {
     private int remindHours = 12;
 
     /**
-     * Sample-order tasks (purchase applications). Off by default since
-     * 2026-11-30: the placement page shows production orders only. While off,
-     * no sample task is created and open ones are closed as SKIPPED.
+     * Sample-order tasks (purchase applications, and YTSC-... purchase plans).
+     * On by default again since 2026-12-01; only holders of
+     * {@value #SAMPLE_PERMISSION} see them. While off, no sample task is
+     * created and open ones are closed as SKIPPED.
      */
-    @Value("${erp.purchase.placement.sample-tasks-enabled:false}")
-    private boolean sampleTasksEnabled = false;
+    @Value("${erp.purchase.placement.sample-tasks-enabled:true}")
+    private boolean sampleTasksEnabled = true;
 
     /** Order-number prefixes of sample orders that the old ERP keeps as purchase plans (YTSC-...). */
     @Value("${erp.purchase.placement.sample-order-prefixes:YTS}")
@@ -203,6 +213,7 @@ public class PlacementTaskService {
         int created = 0;
         int skipped = 0;
         int confirmed = 0;
+        int reopened = 0;
         Map<PlacementOrderType, PlacementSource> sources = new EnumMap<>(PlacementOrderType.class);
         sources.put(PlacementOrderType.SAMPLE, PlacementSource.PURCHASE_APPLICATION);
         sources.put(PlacementOrderType.PRODUCTION, PlacementSource.PURCHASE_PLAN);
@@ -216,6 +227,9 @@ public class PlacementTaskService {
             for (LegacyPlacementSourceRow r : reader.fetch(type, since, cfg.getBatchLimit())) {
                 if (r.orderNo() == null || r.orderNo().isBlank() || r.sourceNo() == null || r.sourceNo().isBlank()) {
                     continue;
+                }
+                if (typeOf(type, r.orderNo()) == PlacementOrderType.SAMPLE && !sampleTasksEnabled) {
+                    continue; // a sample order kept as a purchase plan (YTSC-...)
                 }
                 DocState d = docs.computeIfAbsent(new DocKey(r.sourceNo(), r.orderNo()), k -> new DocState());
                 d.confirmed &= r.confirmed();
@@ -244,7 +258,19 @@ public class PlacementTaskService {
                 DocKey key = e.getKey();
                 DocState d = e.getValue();
                 PlacementTask t = existing.get(key);
+                PlacementOrderType rowType = typeOf(type, key.orderNo());
                 if (t != null) {
+                    if (!d.confirmed && t.getStatus() == PlacementTaskStatus.SKIPPED
+                            && PlacementTask.SOURCE_SAMPLE_OFF.equals(t.getDoneSource())) {
+                        // Closed while sample tasks were off (2026-11-30): open it again.
+                        t.setStatus(PlacementTaskStatus.OPEN);
+                        t.setOrderType(rowType);
+                        t.setDoneAt(null);
+                        t.setDoneSource(null);
+                        taskRepository.save(t);
+                        reopened++;
+                        continue;
+                    }
                     if (d.confirmed && t.getStatus() == PlacementTaskStatus.OPEN) {
                         t.setStatus(PlacementTaskStatus.DONE);
                         t.setDoneAt(now);
@@ -265,7 +291,7 @@ public class PlacementTaskService {
                 LocalDateTime start = d.date == null ? now : d.date;
                 t = taskRepository.save(PlacementTask.builder()
                         .orderNo(key.orderNo())
-                        .orderType(type)
+                        .orderType(rowType)
                         .source(source)
                         .sourceNo(key.sourceNo())
                         .sourceNote(d.note)
@@ -276,14 +302,26 @@ public class PlacementTaskService {
                         .build());
                 created++;
                 notifyDepartment(NotificationType.PO_PLACEMENT_DUE, NotifactionPriority.NORMAL,
-                        LocalizedText.of("placement.notify.unconfirmedTitle", typeText(type), t.getOrderNo()),
-                        LocalizedText.of("placement.notify.unconfirmedContent", typeText(type), t.getOrderNo(),
+                        LocalizedText.of("placement.notify.unconfirmedTitle", typeText(rowType), t.getOrderNo()),
+                        LocalizedText.of("placement.notify.unconfirmedContent", typeText(rowType), t.getOrderNo(),
                                 d.note != null ? d.note : LocalizedText.of("placement.source." + source.name()),
                                 stamp(t.getDeadlineAt())),
                         t.getId());
             }
         }
+        if (reopened > 0) {
+            log.info("Reopened {} sample-order placement task(s) closed while sample tasks were off", reopened);
+        }
         return new int[] { created, skipped, confirmed };
+    }
+
+    /**
+     * The section of a task: {@code type} from its source, except that a
+     * sample order kept as a purchase plan (order no. YTSC-..., PLANTYPE 1)
+     * is a sample order.
+     */
+    PlacementOrderType typeOf(PlacementOrderType type, String orderNo) {
+        return type != PlacementOrderType.SAMPLE && isSampleOrderNo(orderNo) ? PlacementOrderType.SAMPLE : type;
     }
 
     private static LocalizedText typeText(PlacementOrderType type) {
@@ -312,18 +350,20 @@ public class PlacementTaskService {
             LocalDateTime verifiedAt = verifiedAt(doc, e).orElse(now);
             boolean pass = "PASS".equals(doc.verificationResult);
             boolean duplicate = pass && taskRepository.existsByOrderNoAndStatusIn(e.orderNumber, OPEN_AND_DONE);
+            PlacementOrderType orderType = typeOf(PlacementOrderType.PRODUCTION, e.orderNumber);
+            boolean sampleOff = orderType == PlacementOrderType.SAMPLE && !sampleTasksEnabled;
             PlacementTask t = taskRepository.save(PlacementTask.builder()
                     .auditTaskId(e.id)
                     .auditRound(e.round)
                     .orderNo(e.orderNumber)
-                    .orderType(PlacementOrderType.PRODUCTION)
+                    .orderType(orderType)
                     .source(PlacementSource.ORDER_AUDIT)
                     .sourceNo(e.id)
                     .startedAt(verifiedAt)
                     .auditResult(doc.verificationResult)
                     .auditVerifiedAt(verifiedAt)
                     .deadlineAt(verifiedAt.plusDays(deadlineDays))
-                    .status(pass && !duplicate ? PlacementTaskStatus.OPEN : PlacementTaskStatus.SKIPPED)
+                    .status(pass && !duplicate && !sampleOff ? PlacementTaskStatus.OPEN : PlacementTaskStatus.SKIPPED)
                     .createdAt(now)
                     .build());
             if (t.getStatus() == PlacementTaskStatus.OPEN) {
@@ -432,11 +472,14 @@ public class PlacementTaskService {
     /**
      * Closes the task with a PO number typed by hand, for when the old ERP link
      * is missing (about 15% of PO lines have none). Allowed for everyone with
-     * {@code menu.purchaseOrder.update} (checked by the controller).
+     * {@code menu.purchaseOrder.update} (checked by the controller). A
+     * sample-order task is "not found" for a caller who may not see samples.
+     *
+     * @param seeSamples the caller holds {@value #SAMPLE_PERMISSION}
      */
     @Transactional
-    public PlacementTaskView completeManually(Long taskId, String poNo, Long userId) {
-        PlacementTask t = openTask(taskId);
+    public PlacementTaskView completeManually(Long taskId, String poNo, Long userId, boolean seeSamples) {
+        PlacementTask t = openTask(taskId, seeSamples);
         String po = poNo == null ? "" : poNo.strip();
         if (po.isEmpty() || po.length() > 50) {
             throw new PlacementException(400, I18n.t("placement.error.poNoRequired"));
@@ -452,12 +495,19 @@ public class PlacementTaskService {
 
     // ----- reads --------------------------------------------------------------
 
-    /** Every task of the section, for everyone who can read purchase orders. */
+    /**
+     * Every task of the section, for everyone who can read purchase orders.
+     *
+     * @param seeSamples the caller holds {@value #SAMPLE_PERMISSION}; without
+     *                   it (PMC) only production orders are listed, whatever
+     *                   {@code type} asks for
+     */
     @Transactional(readOnly = true)
-    public Page<PlacementTaskView> list(boolean openOnly, PlacementOrderType type, Pageable pageable) {
+    public Page<PlacementTaskView> list(boolean openOnly, PlacementOrderType type, boolean seeSamples,
+            Pageable pageable) {
         List<PlacementTaskStatus> statuses = openOnly ? OPEN_ONLY : OPEN_AND_DONE;
         // OTHER tasks (neither prefix) are listed with the production orders.
-        List<PlacementOrderType> types = !sampleTasksEnabled
+        List<PlacementOrderType> types = !showsSamples(seeSamples)
                 ? List.of(PlacementOrderType.PRODUCTION, PlacementOrderType.OTHER)
                 : type == null ? List.of(PlacementOrderType.values())
                         : type == PlacementOrderType.SAMPLE ? List.of(PlacementOrderType.SAMPLE)
@@ -467,23 +517,33 @@ public class PlacementTaskService {
         return page.map(t -> views.get(page.getContent().indexOf(t)));
     }
 
-    /** Open tasks per section (SAMPLE, PRODUCTION; OTHER counts as PRODUCTION). */
+    /**
+     * Open tasks per section (SAMPLE, PRODUCTION; OTHER counts as PRODUCTION).
+     * SAMPLE is left out when the caller may not see sample orders, which also
+     * tells the page not to show the sample-order tab.
+     */
     @Transactional(readOnly = true)
-    public Map<PlacementOrderType, Long> openCounts() {
+    public Map<PlacementOrderType, Long> openCounts(boolean seeSamples) {
+        boolean samples = showsSamples(seeSamples);
         Map<PlacementOrderType, Long> out = new EnumMap<>(PlacementOrderType.class);
         out.put(PlacementOrderType.PRODUCTION, 0L);
-        if (sampleTasksEnabled) {
+        if (samples) {
             out.put(PlacementOrderType.SAMPLE, 0L);
         }
         for (Object[] r : taskRepository.countOpenByOrderType()) {
             PlacementOrderType t = r[0] == PlacementOrderType.SAMPLE ? PlacementOrderType.SAMPLE
                     : PlacementOrderType.PRODUCTION;
-            if (t == PlacementOrderType.SAMPLE && !sampleTasksEnabled) {
+            if (t == PlacementOrderType.SAMPLE && !samples) {
                 continue;
             }
             out.merge(t, (Long) r[1], Long::sum);
         }
         return out;
+    }
+
+    /** Sample orders are shown when they are switched on and the caller may see them. */
+    private boolean showsSamples(boolean seeSamples) {
+        return sampleTasksEnabled && seeSamples;
     }
 
     List<PlacementTaskView> views(List<PlacementTask> tasks) {
@@ -518,8 +578,9 @@ public class PlacementTaskService {
 
     // ----- helpers ------------------------------------------------------------
 
-    private PlacementTask openTask(Long id) {
+    private PlacementTask openTask(Long id, boolean seeSamples) {
         PlacementTask t = taskRepository.findById(id)
+                .filter(x -> seeSamples || x.getOrderType() != PlacementOrderType.SAMPLE)
                 .orElseThrow(() -> new PlacementException(404, I18n.t("placement.error.notFound")));
         if (t.getStatus() != PlacementTaskStatus.OPEN) {
             throw new PlacementException(409, I18n.t("placement.error.notOpen"));

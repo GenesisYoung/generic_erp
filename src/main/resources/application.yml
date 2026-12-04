@@ -100,11 +100,13 @@ erp:
       # Falls back to ORDER_AUDIT while neither query is set or the old ERP is off.
       # ORDER_AUDIT: one task per PMC order review PASS (the behaviour before 2026-11-25).
       trigger: ${ERP_PLACEMENT_TRIGGER:CONFIRMATION}
-      # Sample-order tasks (purchase applications, sample-query below). Off since 2026-11-30: the
-      # placement page shows production orders only. While off, open sample tasks close as SKIPPED.
-      sample-tasks-enabled: ${ERP_PLACEMENT_SAMPLE_TASKS:false}
-      # Order numbers of sample orders that come as purchase plans (YTSC-26027). Open tasks made for
-      # them before 2026-11-30 close as SKIPPED too; comma separated, ignoring case.
+      # Sample-order tasks (purchase applications, sample-query below, and YTSC-... purchase plans).
+      # On again since 2026-12-01, but only holders of data.purchaseOrder.sample (the purchaser role,
+      # V16) see them; PMC sees production orders only. Tasks closed while this was off (SAMPLE_OFF)
+      # open again when the old ERP still shows them without a PO. false = no sample tasks at all.
+      sample-tasks-enabled: ${ERP_PLACEMENT_SAMPLE_TASKS:true}
+      # Order numbers of sample orders that come as purchase plans (YTSC-26027): their tasks go to the
+      # sample-order section; comma separated, ignoring case.
       sample-order-prefixes: ${ERP_PLACEMENT_SAMPLE_ORDER_PREFIXES:YTS}
     tracking:
       # 采购订单跟踪: read-only purchase order progress for other departments (PMC etc.),
@@ -246,8 +248,8 @@ erp:
           AND h.MEMO LIKE N'%样品%'
       # Production orders: purchase plans (PLANORDER1/2). PLANORDER1.CODE is the customer order no.
       # (26394-W53); PO line ORDSPHS2.PLANERI = PLANORDER2.ERI; those POs are numbered P...
-      # Sample plans are left out (check 2026-11-30, last 90 days): PLANTYPE 1 = 6 plans, all coded
-      # YTSC-26022..YTSC-26028 (sample orders); PLANTYPE 0 (95) and 2 (102) are production orders.
+      # Sample plans (check 2026-11-30, last 90 days: PLANTYPE 1 = 6 plans, all coded YTSC-26022..
+      # YTSC-26028) are read too; sample-order-prefixes puts them in the sample-order section.
       production-query: |
         SELECT
             RTRIM(h.CODE)                                         AS order_no,
@@ -267,8 +269,6 @@ erp:
         ) po
         WHERE h.SDATE >= :since
           AND h.CODE IS NOT NULL
-          AND ISNULL(h.PLANTYPE, 0) <> 1
-          AND h.CODE NOT LIKE 'YTS%'
       lookback-days: 30
       batch-limit: 20000
     quotation:

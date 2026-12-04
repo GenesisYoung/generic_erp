@@ -36,16 +36,20 @@ import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 
+import com.gsgd.generic_erp.dto.dashboard.GmDashboard;
 import com.gsgd.generic_erp.dto.dashboard.PmcDashboard;
 import com.gsgd.generic_erp.dto.dashboard.PurchasingDashboard;
 import com.gsgd.generic_erp.entity.auth.User;
 import com.gsgd.generic_erp.entity.customer.CustomerOrder;
+import com.gsgd.generic_erp.entity.customer.PoCustomerLink;
 import com.gsgd.generic_erp.entity.purchase.FollowUpCheckpoint;
 import com.gsgd.generic_erp.entity.purchase.PlacementTask;
 import com.gsgd.generic_erp.entity.purchase.PurchaseException;
 import com.gsgd.generic_erp.entity.purchase.PurchaseOrder;
 import com.gsgd.generic_erp.enums.CheckpointStatus;
 import com.gsgd.generic_erp.enums.FollowUpStage;
+import com.gsgd.generic_erp.enums.PlacementOrderType;
+import com.gsgd.generic_erp.enums.PlacementSource;
 import com.gsgd.generic_erp.enums.PlacementTaskStatus;
 import com.gsgd.generic_erp.enums.PurchaseExceptionCategory;
 import com.gsgd.generic_erp.enums.PurchaseExceptionSeverity;
@@ -55,6 +59,7 @@ import com.gsgd.generic_erp.pmc.AuditTaskEntity;
 import com.gsgd.generic_erp.pmc.AuditTaskRepository;
 import com.gsgd.generic_erp.repository.auth.UserRepository;
 import com.gsgd.generic_erp.repository.customer.CustomerOrderRepository;
+import com.gsgd.generic_erp.repository.customer.PoCustomerLinkRepository;
 import com.gsgd.generic_erp.repository.purchase.FollowUpCheckpointRepository;
 import com.gsgd.generic_erp.repository.purchase.PlacementTaskRepository;
 import com.gsgd.generic_erp.repository.purchase.PurchaseExceptionRepository;
@@ -133,9 +138,12 @@ class DashboardServiceIntegrationTest {
     PurchaseOrderRepository orders;
     @Autowired
     FollowUpCheckpointRepository checkpoints;
+    @Autowired
+    PoCustomerLinkRepository links;
 
     @BeforeEach
     void setUp() {
+        links.deleteAll();
         checkpoints.deleteAll();
         exceptions.deleteAll();
         orders.deleteAll();
@@ -171,7 +179,7 @@ class DashboardServiceIntegrationTest {
 
     @Test
     void pmcDashboardCountsEverything() {
-        PmcDashboard d = service.pmc();
+        PmcDashboard d = service.pmc(true);
         assertEquals(1, d.customerOrders().pendingAudit());
         assertEquals(1, d.customerOrders().newToday());
         assertNull(d.customerOrders().lastSyncAt());
@@ -195,7 +203,7 @@ class DashboardServiceIntegrationTest {
 
     @Test
     void purchasingManagerSeesEveryPurchaser() {
-        PurchasingDashboard d = service.purchasing(99L, true);
+        PurchasingDashboard d = service.purchasing(99L, true, true);
         assertTrue(d.allPurchasers());
         assertEquals(3, d.placement().open());
         assertEquals(2, d.followUps().activeOrders());
@@ -216,7 +224,7 @@ class DashboardServiceIntegrationTest {
 
     @Test
     void purchaserSeesOnlyTheirOwnWork() {
-        PurchasingDashboard d = service.purchasing(WANG, false);
+        PurchasingDashboard d = service.purchasing(WANG, false, true);
         assertEquals(3, d.placement().open(), "placement tasks are not assigned: the whole department's");
         assertEquals(1, d.placement().overdue());
         assertEquals(1, d.placement().dueSoon());
@@ -224,6 +232,29 @@ class DashboardServiceIntegrationTest {
         assertEquals(1, d.followUps().dueToday());
         assertEquals(1, d.exceptions().open());
         assertTrue(d.byPurchaser().isEmpty());
+    }
+
+    @Test
+    void sampleOrdersCountOnlyForCallersWhoMaySeeThem() {
+        placements.save(PlacementTask.builder().orderNo("R261113001").orderType(PlacementOrderType.SAMPLE)
+                .source(PlacementSource.PURCHASE_APPLICATION).sourceNo("R261113001")
+                .startedAt(NOW.minusDays(3)).deadlineAt(NOW.minusHours(1)).status(PlacementTaskStatus.OPEN)
+                .createdAt(NOW.minusDays(3)).build()); // overdue sample order
+
+        PmcDashboard pmc = service.pmc(false);
+        assertEquals(3, pmc.placement().open(), "PMC: production orders only");
+        assertEquals(1, pmc.placement().overdue());
+        assertEquals(List.of("SO-5"), pmc.overduePlacements().stream().map(PmcDashboard.PlacementRow::orderNo)
+                .toList());
+
+        PmcDashboard all = service.pmc(true);
+        assertEquals(4, all.placement().open());
+        assertEquals(2, all.placement().overdue());
+        assertEquals(List.of("SO-5", "R261113001"), all.overduePlacements().stream()
+                .map(PmcDashboard.PlacementRow::orderNo).toList());
+
+        assertEquals(4, service.purchasing(WANG, false, true).placement().open(), "purchasers see samples");
+        assertEquals(3, service.purchasing(WANG, false, false).placement().open());
     }
 
     private void customerOrder(String no, boolean closed, LocalDateTime seen) {
