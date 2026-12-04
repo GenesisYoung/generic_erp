@@ -36,10 +36,12 @@ import org.springframework.test.context.junit.jupiter.SpringJUnitConfig;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 
+import com.gsgd.generic_erp.dto.dashboard.GmDashboard;
 import com.gsgd.generic_erp.dto.dashboard.PmcDashboard;
 import com.gsgd.generic_erp.dto.dashboard.PurchasingDashboard;
 import com.gsgd.generic_erp.entity.auth.User;
 import com.gsgd.generic_erp.entity.customer.CustomerOrder;
+import com.gsgd.generic_erp.entity.customer.PoCustomerLink;
 import com.gsgd.generic_erp.entity.purchase.FollowUpCheckpoint;
 import com.gsgd.generic_erp.entity.purchase.PlacementTask;
 import com.gsgd.generic_erp.entity.purchase.PurchaseException;
@@ -57,6 +59,7 @@ import com.gsgd.generic_erp.pmc.AuditTaskEntity;
 import com.gsgd.generic_erp.pmc.AuditTaskRepository;
 import com.gsgd.generic_erp.repository.auth.UserRepository;
 import com.gsgd.generic_erp.repository.customer.CustomerOrderRepository;
+import com.gsgd.generic_erp.repository.customer.PoCustomerLinkRepository;
 import com.gsgd.generic_erp.repository.purchase.FollowUpCheckpointRepository;
 import com.gsgd.generic_erp.repository.purchase.PlacementTaskRepository;
 import com.gsgd.generic_erp.repository.purchase.PurchaseExceptionRepository;
@@ -135,9 +138,12 @@ class DashboardServiceIntegrationTest {
     PurchaseOrderRepository orders;
     @Autowired
     FollowUpCheckpointRepository checkpoints;
+    @Autowired
+    PoCustomerLinkRepository links;
 
     @BeforeEach
     void setUp() {
+        links.deleteAll();
         checkpoints.deleteAll();
         exceptions.deleteAll();
         orders.deleteAll();

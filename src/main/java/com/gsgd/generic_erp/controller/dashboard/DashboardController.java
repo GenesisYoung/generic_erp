@@ -47,4 +47,15 @@ public class DashboardController {
                 service.purchasing(me.getUser().getId(), perm.has(PurchaseOrderQueryService.SCOPE_ALL),
                         perm.has(PlacementTaskService.SAMPLE_PERMISSION)));
     }
+
+    /**
+     * General manager dashboard: only decision-level numbers (orders at risk,
+     * overdue purchase orders, serious exceptions, order flow, discipline,
+     * data freshness).
+     */
+    @PreAuthorize("@perm.has('menu.gmDashboard')")
+    @GetMapping("/general-manager")
+    public BasicResponse generalManager() {
+        return new BasicResponse(200, I18n.t("common.ok"), service.generalManager());
+    }
 }
