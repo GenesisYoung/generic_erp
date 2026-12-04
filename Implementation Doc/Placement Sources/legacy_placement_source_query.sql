@@ -47,8 +47,10 @@ WHERE h.SDATE >= DATEADD(day, -30, GETDATE())   -- the application uses :since
   AND h.MEMO LIKE N'%样品%'                       -- only sample applications (decided 2026-11-25)
 ORDER BY h.SDATE DESC;
 
-/* Production orders <- purchase plans. Sample plans are left out (check
-   2026-11-30): PLANTYPE 1 = 6 plans in 90 days, all coded YTSC-260xx. */
+/* Production orders <- purchase plans. Sample plans (PLANTYPE 1, check
+   2026-11-30: 6 plans in 90 days, all coded YTSC-260xx) are read too; the
+   application puts orders starting with YTS in the sample-order section
+   (erp.purchase.placement.sample-order-prefixes, since 2026-12-01). */
 SELECT
     RTRIM(h.CODE)                                         AS order_no,
     RTRIM(h.CODE)                                         AS source_no,
@@ -67,6 +69,4 @@ OUTER APPLY (
 ) po
 WHERE h.SDATE >= DATEADD(day, -30, GETDATE())   -- the application uses :since
   AND h.CODE IS NOT NULL
-  AND ISNULL(h.PLANTYPE, 0) <> 1
-  AND h.CODE NOT LIKE 'YTS%'
 ORDER BY h.SDATE DESC;

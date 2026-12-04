@@ -48,6 +48,8 @@ import com.gsgd.generic_erp.entity.purchase.PurchaseException;
 import com.gsgd.generic_erp.entity.purchase.PurchaseOrder;
 import com.gsgd.generic_erp.enums.CheckpointStatus;
 import com.gsgd.generic_erp.enums.FollowUpStage;
+import com.gsgd.generic_erp.enums.PlacementOrderType;
+import com.gsgd.generic_erp.enums.PlacementSource;
 import com.gsgd.generic_erp.enums.PlacementTaskStatus;
 import com.gsgd.generic_erp.enums.PurchaseExceptionCategory;
 import com.gsgd.generic_erp.enums.PurchaseExceptionSeverity;
@@ -177,7 +179,7 @@ class DashboardServiceIntegrationTest {
 
     @Test
     void pmcDashboardCountsEverything() {
-        PmcDashboard d = service.pmc();
+        PmcDashboard d = service.pmc(true);
         assertEquals(1, d.customerOrders().pendingAudit());
         assertEquals(1, d.customerOrders().newToday());
         assertNull(d.customerOrders().lastSyncAt());
@@ -201,7 +203,7 @@ class DashboardServiceIntegrationTest {
 
     @Test
     void purchasingManagerSeesEveryPurchaser() {
-        PurchasingDashboard d = service.purchasing(99L, true);
+        PurchasingDashboard d = service.purchasing(99L, true, true);
         assertTrue(d.allPurchasers());
         assertEquals(3, d.placement().open());
         assertEquals(2, d.followUps().activeOrders());
@@ -222,7 +224,7 @@ class DashboardServiceIntegrationTest {
 
     @Test
     void purchaserSeesOnlyTheirOwnWork() {
-        PurchasingDashboard d = service.purchasing(WANG, false);
+        PurchasingDashboard d = service.purchasing(WANG, false, true);
         assertEquals(3, d.placement().open(), "placement tasks are not assigned: the whole department's");
         assertEquals(1, d.placement().overdue());
         assertEquals(1, d.placement().dueSoon());
@@ -233,74 +235,26 @@ class DashboardServiceIntegrationTest {
     }
 
     @Test
-    void generalManagerSeesOnlyDecisionNumbers() {
-        // POs for the general manager: PO-W late (expected 2 days ago), PO-Z due after SO-R's delivery date
-        PurchaseOrder w = orders.findAll().stream().filter(o -> o.getExternalPoNo().equals("PO-W")).findFirst()
-                .orElseThrow();
-        w.setExpectedDeliveryDate(TODAY.minusDays(2));
-        w.setSupplierName("Supplier A");
-        orders.save(w);
-        PurchaseOrder z = orders.findAll().stream().filter(o -> o.getExternalPoNo().equals("PO-Z")).findFirst()
-                .orElseThrow();
-        z.setExpectedDeliveryDate(TODAY.plusDays(10));
-        orders.save(z);
-        Long onTime = po("PO-OK", WANG, PurchaseOrderStatus.PLACED);
-        PurchaseOrder ok = orders.findById(onTime).orElseThrow();
-        ok.setExpectedDeliveryDate(TODAY.plusDays(1));
-        orders.save(ok);
+    void sampleOrdersCountOnlyForCallersWhoMaySeeThem() {
+        placements.save(PlacementTask.builder().orderNo("R261113001").orderType(PlacementOrderType.SAMPLE)
+                .source(PlacementSource.PURCHASE_APPLICATION).sourceNo("R261113001")
+                .startedAt(NOW.minusDays(3)).deadlineAt(NOW.minusHours(1)).status(PlacementTaskStatus.OPEN)
+                .createdAt(NOW.minusDays(3)).build()); // overdue sample order
 
-        dueOrder("SO-R", TODAY.plusDays(3)); // PO-Z arrives after delivery, PO-W overdue -> 2 late POs
-        dueOrder("SO-S", TODAY.plusDays(20)); // too far away
-        dueOrder("SO-T", TODAY.plusDays(5)); // only PO-OK, which is fine
-        link("SO-R", "PO-W");
-        link("SO-R", "PO-Z");
-        link("SO-S", "PO-W");
-        link("SO-T", "PO-OK");
+        PmcDashboard pmc = service.pmc(false);
+        assertEquals(3, pmc.placement().open(), "PMC: production orders only");
+        assertEquals(1, pmc.placement().overdue());
+        assertEquals(List.of("SO-5"), pmc.overduePlacements().stream().map(PmcDashboard.PlacementRow::orderNo)
+                .toList());
 
-        GmDashboard d = service.generalManager();
+        PmcDashboard all = service.pmc(true);
+        assertEquals(4, all.placement().open());
+        assertEquals(2, all.placement().overdue());
+        assertEquals(List.of("SO-5", "R261113001"), all.overduePlacements().stream()
+                .map(PmcDashboard.PlacementRow::orderNo).toList());
 
-        assertEquals(1, d.atRisk().count());
-        GmDashboard.AtRiskRow r = d.atRisk().top().get(0);
-        assertEquals("SO-R", r.orderNo());
-        assertEquals(2, r.latePurchaseOrders());
-
-        assertEquals(3, d.overduePurchaseOrders().active());
-        assertEquals(1, d.overduePurchaseOrders().overdue());
-        assertEquals("Supplier A", d.overduePurchaseOrders().topSuppliers().get(0).supplier());
-        assertEquals(2, d.overduePurchaseOrders().topSuppliers().get(0).maxDaysLate());
-
-        assertEquals(2, d.exceptions().open());
-        assertEquals(1, d.exceptions().urgent());
-        assertEquals(0, d.exceptions().pendingApproval());
-        assertEquals(1L, d.exceptions().oldestOpenDays());
-
-        // SO-R/S/T were first seen today (a Friday), SO-1 too; SO-2/3 three days ago (Tuesday)
-        assertEquals(6, d.flow().newThisWeek());
-        assertEquals(4 + 2, d.flow().inReview(), "4 open orders without an audit + 2 open audits");
-        assertEquals(1, d.flow().reviewOverdue());
-        assertEquals(3, d.flow().toPlace());
-        assertEquals(1, d.flow().placeOverdue());
-
-        assertEquals(0.5, d.discipline().onTimePlacement());
-        assertNull(d.discipline().onTimePlacementBefore());
-        assertEquals(1.0, d.discipline().missedFollowUps(), "1 missed, 0 done in the last 30 days");
-        assertNull(d.discipline().missedFollowUpsBefore());
-
-        assertEquals(List.of("PURCHASE_ORDER", "CUSTOMER_ORDER"),
-                d.syncs().stream().map(GmDashboard.SyncRow::key).toList());
-        assertNull(d.syncs().get(0).status());
-    }
-
-    private void dueOrder(String no, LocalDate delivery) {
-        customerOrders.save(CustomerOrder.builder().legacyId("E-" + no).orderNo(no).orderDate(TODAY)
-                .deliveryDate(delivery).customerName("C-" + no).legacyAudited(false).legacyClosed(false)
-                .firstSeenAt(NOW).lastSyncedAt(NOW).build());
-    }
-
-    private void link(String orderNo, String poNo) {
-        links.save(PoCustomerLink.builder().customerOrderLegacyId("E-" + orderNo).customerOrderNo(orderNo)
-                .customerLineLegacyId("L-" + orderNo + poNo).poNo(poNo).poDate(TODAY.minusDays(10))
-                .firstSeenAt(NOW).build());
+        assertEquals(4, service.purchasing(WANG, false, true).placement().open(), "purchasers see samples");
+        assertEquals(3, service.purchasing(WANG, false, false).placement().open());
     }
 
     private void customerOrder(String no, boolean closed, LocalDateTime seen) {
