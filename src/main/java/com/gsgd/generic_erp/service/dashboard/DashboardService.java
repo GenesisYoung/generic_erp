@@ -57,7 +57,13 @@ public class DashboardService {
 
     // ----- PMC ----------------------------------------------------------------
 
-    public PmcDashboard pmc() {
+    /**
+     * @param seeSamples the caller holds {@code data.purchaseOrder.sample};
+     *                   without it (PMC) placement numbers leave sample
+     *                   orders out
+     */
+    public PmcDashboard pmc(boolean seeSamples) {
+        String noSample = noSample(seeSamples);
         LocalDateTime now = LocalDateTime.now(clock);
         LocalDate today = now.toLocalDate();
 
@@ -77,14 +83,15 @@ public class DashboardService {
                 + " and t.effectiveDueAt < :now", Map.of("closed", AUDIT_CLOSED,
                         "now", now.atZone(clock.getZone()).toInstant()));
         long passed7 = count("select count(p) from PlacementTask p where p.auditResult = 'PASS'"
-                + " and p.auditVerifiedAt >= :since", Map.of("since", now.minusDays(7)));
+                + " and p.auditVerifiedAt >= :since" + noSample, Map.of("since", now.minusDays(7)));
 
-        PurchasingDashboard.Placement p = placement(now);
+        PurchasingDashboard.Placement p = placement(now, seeSamples);
         LocalDateTime since30 = now.minusDays(30);
-        long done30 = count("select count(p) from PlacementTask p where p.status = :done and p.doneAt >= :since",
-                Map.of("done", PlacementTaskStatus.DONE, "since", since30));
+        long done30 = count("select count(p) from PlacementTask p where p.status = :done and p.doneAt >= :since"
+                + noSample, Map.of("done", PlacementTaskStatus.DONE, "since", since30));
         long onTime30 = count("select count(p) from PlacementTask p where p.status = :done and p.doneAt >= :since"
-                + " and p.doneAt <= p.deadlineAt", Map.of("done", PlacementTaskStatus.DONE, "since", since30));
+                + " and p.doneAt <= p.deadlineAt" + noSample,
+                Map.of("done", PlacementTaskStatus.DONE, "since", since30));
 
         Map<String, Long> bySeverity = new LinkedHashMap<>();
         for (PurchaseExceptionSeverity s : PurchaseExceptionSeverity.values()) {
@@ -113,7 +120,7 @@ public class DashboardService {
                 new PmcDashboard.Placement(p.open(), p.overdue(), p.dueSoon(), done30,
                         done30 == 0 ? null : (double) onTime30 / done30),
                 new PmcDashboard.Exceptions(excOpen, bySeverity, byStatus, reported7),
-                overduePlacements(now),
+                overduePlacements(now, seeSamples),
                 urgentExceptions());
     }
 
@@ -124,8 +131,9 @@ public class DashboardService {
      * @param all    purchasing manager: everyone's numbers plus the per-purchaser table.
      *               Placement counts always cover the whole department, since
      *               placement tasks are not assigned to purchasers.
+     * @param seeSamples the caller holds {@code data.purchaseOrder.sample}
      */
-    public PurchasingDashboard purchasing(Long userId, boolean all) {
+    public PurchasingDashboard purchasing(Long userId, boolean all, boolean seeSamples) {
         LocalDateTime now = LocalDateTime.now(clock);
         LocalDate today = now.toLocalDate();
         Long scope = all ? null : userId;
@@ -153,7 +161,7 @@ public class DashboardService {
                 + " and e.severity = :urgent" + excScope,
                 with(with(base, "open", EXC_OPEN), "urgent", PurchaseExceptionSeverity.URGENT));
 
-        return new PurchasingDashboard(now, all, placement(now),
+        return new PurchasingDashboard(now, all, placement(now, seeSamples),
                 new PurchasingDashboard.FollowUps(activeOrders, dueToday, missed7),
                 new PurchasingDashboard.Exceptions(excOpen, excUrgent),
                 all ? byPurchaser(now) : List.of());
@@ -161,21 +169,33 @@ public class DashboardService {
 
     // ----- shared parts -------------------------------------------------------
 
+    /**
+     * Extra JPQL condition on {@code PlacementTask p} that leaves sample orders
+     * out for callers who may not see them. The enum is written as a literal
+     * because the queries' parameter maps are shared.
+     */
+    private static String noSample(boolean seeSamples) {
+        return seeSamples ? "" : " and (p.orderType is null"
+                + " or p.orderType <> com.gsgd.generic_erp.enums.PlacementOrderType.SAMPLE)";
+    }
+
     /** Open placement tasks of the whole purchasing department. */
-    private PurchasingDashboard.Placement placement(LocalDateTime now) {
+    private PurchasingDashboard.Placement placement(LocalDateTime now, boolean seeSamples) {
+        String noSample = noSample(seeSamples);
         Map<String, Object> base = Map.of("open", PlacementTaskStatus.OPEN);
-        long open = count("select count(p) from PlacementTask p where p.status = :open", base);
-        long overdue = count("select count(p) from PlacementTask p where p.status = :open and p.deadlineAt < :now",
-                with(base, "now", now));
+        long open = count("select count(p) from PlacementTask p where p.status = :open" + noSample, base);
+        long overdue = count("select count(p) from PlacementTask p where p.status = :open and p.deadlineAt < :now"
+                + noSample, with(base, "now", now));
         long dueSoon = count("select count(p) from PlacementTask p where p.status = :open and p.deadlineAt >= :now"
-                + " and p.deadlineAt <= :soon", with(with(base, "now", now), "soon", now.plusHours(DUE_SOON_HOURS)));
+                + " and p.deadlineAt <= :soon" + noSample, with(with(base, "now", now), "soon", now.plusHours(DUE_SOON_HOURS)));
         return new PurchasingDashboard.Placement(open, overdue, dueSoon);
     }
 
     /** Overdue open placement tasks, nearest deadline first. */
-    private List<PmcDashboard.PlacementRow> overduePlacements(LocalDateTime now) {
+    private List<PmcDashboard.PlacementRow> overduePlacements(LocalDateTime now, boolean seeSamples) {
         TypedQuery<Object[]> q = em.createQuery("select p.id, p.orderNo, p.deadlineAt from PlacementTask p"
-                + " where p.status = :open and p.deadlineAt < :now order by p.deadlineAt, p.id", Object[].class);
+                + " where p.status = :open and p.deadlineAt < :now" + noSample(seeSamples)
+                + " order by p.deadlineAt, p.id", Object[].class);
         q.setParameter("open", PlacementTaskStatus.OPEN);
         q.setParameter("now", now);
         return q.setMaxResults(LIST_SIZE).getResultList().stream()

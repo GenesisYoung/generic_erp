@@ -206,7 +206,7 @@ class PlacementTaskIntegrationTest {
         sink.events.clear();
         legacy.rows.clear();
         clock.set(LocalDateTime.of(2026, 11, 20, 9, 0));
-        sampleTasks(false);
+        sampleTasks(true);
     }
 
     private void sampleTasks(boolean enabled) {
@@ -242,16 +242,16 @@ class PlacementTaskIntegrationTest {
         assertEquals(d.plusDays(2), sample.getDeadlineAt(), "the 2 days start at the document date");
         assertNull(sample.getAuditTaskId());
 
-        var samples = service.list(true, PlacementOrderType.SAMPLE, PageRequest.of(0, 20,
+        var samples = service.list(true, PlacementOrderType.SAMPLE, true, PageRequest.of(0, 20,
                 Sort.by("id")));
         assertEquals(List.of("R261113001"), samples.getContent().stream().map(PlacementTaskView::orderNo).toList());
         assertEquals("26256样品单 FL36-400W 驱动", samples.getContent().get(0).sourceNote());
-        var production = service.list(true, PlacementOrderType.PRODUCTION, PageRequest.of(0, 20,
+        var production = service.list(true, PlacementOrderType.PRODUCTION, true, PageRequest.of(0, 20,
                 Sort.by("id")));
         assertEquals(List.of("26394-W53", "26382-A"), production.getContent().stream()
                 .map(PlacementTaskView::orderNo).toList());
         assertEquals(Map.of(PlacementOrderType.PRODUCTION, 2L, PlacementOrderType.SAMPLE, 1L),
-                service.openCounts());
+                service.openCounts(true));
 
         NotificationRequestedEvent e = sink.events.stream()
                 .filter(x -> x.titleText().render(Locale.US).contains("R261113001")).findFirst().orElseThrow();
@@ -290,11 +290,72 @@ class PlacementTaskIntegrationTest {
         assertEquals(PlacementTask.SOURCE_SAMPLE_OFF, old.getDoneSource());
         assertTrue(tasks.findAll().stream().noneMatch(t -> t.getOrderNo().equals("R261113002")));
 
-        var page = service.list(false, PlacementOrderType.SAMPLE, PageRequest.of(0, 20,
+        var page = service.list(false, PlacementOrderType.SAMPLE, true, PageRequest.of(0, 20,
                 Sort.by("id")));
         assertEquals(List.of("26394-W53"), page.getContent().stream().map(PlacementTaskView::orderNo).toList(),
                 "the page lists production orders only, whatever section is asked for");
-        assertEquals(Map.of(PlacementOrderType.PRODUCTION, 1L), service.openCounts());
+        assertEquals(Map.of(PlacementOrderType.PRODUCTION, 1L), service.openCounts(true));
+    }
+
+    @Test
+    void onlyCallersWhoMaySeeSamplesGetSampleOrders() {
+        LocalDateTime d = LocalDateTime.of(2026, 11, 19, 10, 0);
+        legacy.rows.put(PlacementOrderType.SAMPLE, List.of(row("R261113001", d, false, "26256样品单", null)));
+        // A sample order kept as a purchase plan (PLANTYPE 1) goes to the sample section.
+        legacy.rows.put(PlacementOrderType.PRODUCTION, List.of(row("26394-W53", d, false, null, null),
+                row("YTSC-26027", d, false, null, null)));
+        assertEquals(3, service.runOnce().created());
+        PlacementTask plan = tasks.findAll().stream().filter(t -> t.getOrderNo().equals("YTSC-26027"))
+                .findFirst().orElseThrow();
+        assertEquals(PlacementOrderType.SAMPLE, plan.getOrderType());
+        assertEquals(PlacementSource.PURCHASE_PLAN, plan.getSource());
+
+        // Purchaser (holds data.purchaseOrder.sample): both sections.
+        assertEquals(Map.of(PlacementOrderType.PRODUCTION, 1L, PlacementOrderType.SAMPLE, 2L),
+                service.openCounts(true));
+        assertEquals(List.of("R261113001", "YTSC-26027"), service.list(true, PlacementOrderType.SAMPLE, true,
+                PageRequest.of(0, 20, Sort.by("orderNo"))).getContent().stream().map(PlacementTaskView::orderNo)
+                .toList());
+
+        // PMC (no permission): production orders only, whatever section is asked for.
+        assertEquals(Map.of(PlacementOrderType.PRODUCTION, 1L), service.openCounts(false));
+        for (PlacementOrderType asked : new PlacementOrderType[] { null, PlacementOrderType.SAMPLE }) {
+            assertEquals(List.of("26394-W53"), service.list(false, asked, false,
+                    PageRequest.of(0, 20, Sort.by("id"))).getContent().stream().map(PlacementTaskView::orderNo)
+                    .toList());
+        }
+        Long sampleId = plan.getId();
+        assertEquals(404, assertThrows(PlacementException.class,
+                () -> service.completeManually(sampleId, "YP261120001", WANG, false)).getStatus(),
+                "a sample task is not found for PMC");
+        assertEquals(PlacementTaskStatus.DONE, service.completeManually(sampleId, "YP261120001", WANG, true)
+                .status());
+    }
+
+    @Test
+    void sampleTasksClosedWhileTheyWereOffOpenAgain() {
+        LocalDateTime d = LocalDateTime.of(2026, 11, 19, 10, 0);
+        legacy.rows.put(PlacementOrderType.SAMPLE, List.of(row("R261113001", d, false, "26256样品单", null),
+                row("R261113002", d, false, "26257样品单", null)));
+        legacy.rows.put(PlacementOrderType.PRODUCTION, List.of(row("YTSC-26027", d, false, null, null)));
+        service.runOnce();
+        sampleTasks(false);
+        assertEquals(3, service.runOnce().skipped(), "switched off: all three close as SKIPPED");
+        assertTrue(tasks.findByStatus(PlacementTaskStatus.OPEN).isEmpty());
+
+        sampleTasks(true);
+        // R261113002 got its PO in the meantime: it stays closed.
+        legacy.rows.put(PlacementOrderType.SAMPLE, List.of(row("R261113001", d, false, "26256样品单", null),
+                row("R261113002", d, true, "26257样品单", "YP261125001")));
+        var r = service.runOnce();
+        assertEquals(0, r.created(), "no duplicate tasks");
+        assertEquals(List.of("R261113001", "YTSC-26027"), tasks.findByStatus(PlacementTaskStatus.OPEN).stream()
+                .map(PlacementTask::getOrderNo).sorted().toList());
+        PlacementTask reopened = tasks.findAll().stream().filter(t -> t.getOrderNo().equals("YTSC-26027"))
+                .findFirst().orElseThrow();
+        assertEquals(PlacementOrderType.SAMPLE, reopened.getOrderType());
+        assertNull(reopened.getDoneSource());
+        assertNull(reopened.getDoneAt());
     }
 
     @Test
@@ -305,7 +366,7 @@ class PlacementTaskIntegrationTest {
         service.runOnce();
         Long byHand = tasks.findAll().stream().filter(t -> t.getOrderNo().equals("26392-W48")).findFirst()
                 .orElseThrow().getId();
-        service.completeManually(byHand, "P261120001", WANG);
+        service.completeManually(byHand, "P261120001", WANG, true);
 
         legacy.rows.put(PlacementOrderType.PRODUCTION, List.of(row("26391-W53", d, true, null, "P261121004"),
                 row("26392-W48", d, false, null, null)));
@@ -377,17 +438,17 @@ class PlacementTaskIntegrationTest {
         Long id = tasks.findAll().get(0).getId();
 
         assertEquals(400, assertThrows(PlacementException.class,
-                () -> service.completeManually(id, "  ", WANG)).getStatus());
+                () -> service.completeManually(id, "  ", WANG, true)).getStatus());
 
-        PlacementTaskView done = service.completeManually(id, " PO-1 ", WANG);
+        PlacementTaskView done = service.completeManually(id, " PO-1 ", WANG, true);
         assertEquals(PlacementTaskStatus.DONE, done.status());
         assertEquals("MANUAL", done.doneSource());
         assertEquals("PO-1", done.donePoNo());
         assertEquals(WANG, tasks.findById(id).orElseThrow().getDoneBy());
         assertEquals(409, assertThrows(PlacementException.class,
-                () -> service.completeManually(id, "PO-2", WANG)).getStatus());
+                () -> service.completeManually(id, "PO-2", WANG, true)).getStatus());
 
-        assertEquals(1, service.list(false, null, PageRequest.of(0, 20, Sort.by("id"))).getTotalElements(),
+        assertEquals(1, service.list(false, null, true, PageRequest.of(0, 20, Sort.by("id"))).getTotalElements(),
                 "every reader sees the task");
     }
 
@@ -399,7 +460,7 @@ class PlacementTaskIntegrationTest {
         audit("SO-1", 1, "VERIFIED", "PASS", LocalDateTime.of(2026, 11, 20, 8, 30));
         service.runOnce();
 
-        PlacementTaskView open = service.list(true, null, PageRequest.of(0, 20, Sort.by("id")))
+        PlacementTaskView open = service.list(true, null, true, PageRequest.of(0, 20, Sort.by("id")))
                 .getContent().get(0);
         assertEquals("Acme", open.customerName());
         assertEquals(0, open.linesWithPo());
@@ -412,14 +473,14 @@ class PlacementTaskIntegrationTest {
         clock.set(LocalDateTime.of(2026, 11, 21, 10, 0));
         assertEquals(1, service.runOnce().closed());
 
-        PlacementTaskView done = service.list(false, null, PageRequest.of(0, 20, Sort.by("id")))
+        PlacementTaskView done = service.list(false, null, true, PageRequest.of(0, 20, Sort.by("id")))
                 .getContent().get(0);
         assertEquals(PlacementTaskStatus.DONE, done.status());
         assertEquals("LINKED_PO", done.doneSource());
         assertEquals("PO-A", done.donePoNo(), "the earliest PO closes the task");
         assertEquals(List.of("PO-A", "PO-B"), done.linkedPoNos());
         assertEquals(2, done.linesWithPo());
-        assertTrue(service.list(true, null, PageRequest.of(0, 20, Sort.by("id"))).isEmpty());
+        assertTrue(service.list(true, null, true, PageRequest.of(0, 20, Sort.by("id"))).isEmpty());
     }
 
     @Test
