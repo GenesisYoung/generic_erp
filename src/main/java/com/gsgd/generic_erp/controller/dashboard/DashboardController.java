@@ -56,6 +56,6 @@ public class DashboardController {
     @PreAuthorize("@perm.has('menu.gmDashboard')")
     @GetMapping("/general-manager")
     public BasicResponse generalManager() {
-        return new BasicResponse(200, I18n.t("common.ok"), service.generalManager());
+        return new BasicResponse(200, I18n.t("common.ok"), service.generalManager(perm.has(PlacementTaskService.SAMPLE_PERMISSION)));
     }
 }
