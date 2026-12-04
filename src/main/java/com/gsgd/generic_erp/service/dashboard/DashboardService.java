@@ -177,8 +177,13 @@ public class DashboardService {
 
     // ----- general manager -----------------------------------------------------
 
-    /** The six decision-level parts of the general manager dashboard. */
-    public GmDashboard generalManager() {
+    /**
+     * The six decision-level parts of the general manager dashboard.
+     *
+     * @param seeSamples the caller holds {@code data.purchaseOrder.sample};
+     *                   without it placement numbers leave sample orders out
+     */
+    public GmDashboard generalManager(boolean seeSamples) {
         LocalDateTime now = LocalDateTime.now(clock);
         LocalDate today = now.toLocalDate();
 
@@ -239,11 +244,12 @@ public class DashboardService {
         long auditsOverdue = count("select count(t) from AuditTaskEntity t where t.status not in :closed"
                 + " and t.effectiveDueAt < :now", Map.of("closed", AUDIT_CLOSED,
                         "now", now.atZone(clock.getZone()).toInstant()));
-        PurchasingDashboard.Placement p = placement(now);
+        PurchasingDashboard.Placement p = placement(now, seeSamples);
 
         // 5. discipline: last 30 days against the 30 days before
         GmDashboard.Discipline discipline = new GmDashboard.Discipline(
-                onTimeRate(now.minusDays(30), now), onTimeRate(now.minusDays(60), now.minusDays(30)),
+                onTimeRate(now.minusDays(30), now, seeSamples),
+                onTimeRate(now.minusDays(60), now.minusDays(30), seeSamples),
                 missedRate(today.minusDays(30), today), missedRate(today.minusDays(60), today.minusDays(30)));
 
         // 6. data freshness
@@ -267,9 +273,10 @@ public class DashboardService {
     }
 
     /** Placement tasks done in [from, to) closed by their deadline, 0..1; null when none were done. */
-    private Double onTimeRate(LocalDateTime from, LocalDateTime to) {
+    private Double onTimeRate(LocalDateTime from, LocalDateTime to, boolean seeSamples) {
         Map<String, Object> params = Map.of("done", PlacementTaskStatus.DONE, "from", from, "to", to);
-        String where = " from PlacementTask p where p.status = :done and p.doneAt >= :from and p.doneAt < :to";
+        String where = " from PlacementTask p where p.status = :done and p.doneAt >= :from and p.doneAt < :to"
+                + noSample(seeSamples);
         long done = count("select count(p)" + where, params);
         long onTime = count("select count(p)" + where + " and p.doneAt <= p.deadlineAt", params);
         return done == 0 ? null : (double) onTime / done;
