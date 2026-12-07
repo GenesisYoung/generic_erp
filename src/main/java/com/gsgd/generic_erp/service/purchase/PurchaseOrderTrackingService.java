@@ -66,6 +66,18 @@ public class PurchaseOrderTrackingService {
         NONE
     }
 
+    /**
+     * Narrows the list. {@code purchaser}: a user id, {@link #NO_PURCHASER}
+     * for orders whose staff code matches no user, or null for everyone.
+     * {@code overdueOnly}: ongoing orders past their expected delivery date.
+     */
+    public record Filter(boolean ongoingOnly, LatestFilter latest, String keyword, String purchaser,
+            boolean overdueOnly) {
+    }
+
+    /** Value of {@link Filter#purchaser()} for orders without a matched purchaser. */
+    public static final String NO_PURCHASER = "NONE";
+
     /** The statuses of an order that still waits for goods. */
     static final List<PurchaseOrderStatus> ONGOING = Arrays.stream(PurchaseOrderStatus.values())
             .filter(PurchaseOrderStatus::isActive).toList();
@@ -106,12 +118,35 @@ public class PurchaseOrderTrackingService {
      */
     public Page<PurchaseOrderTrackingRow> list(boolean ongoingOnly, LatestFilter latest, String keyword,
             boolean seeSamples, Pageable pageable) {
+        return list(new Filter(ongoingOnly, latest, keyword, null, false), seeSamples, pageable);
+    }
+
+    /**
+     * A page of orders, newest order date first.
+     *
+     * @throws IllegalArgumentException when {@code filter.purchaser()} is neither a number nor {@link #NO_PURCHASER}
+     */
+    public Page<PurchaseOrderTrackingRow> list(Filter filter, boolean seeSamples, Pageable pageable) {
+        boolean ongoingOnly = filter.ongoingOnly() || filter.overdueOnly();
+        LatestFilter latest = filter.latest();
+        String keyword = filter.keyword();
         Map<String, Object> params = new HashMap<>();
         StringBuilder where = new StringBuilder(" where 1 = 1");
         visible(where, params, seeSamples);
         if (ongoingOnly) {
             where.append(" and po.status in :ongoing");
             params.put("ongoing", ONGOING);
+        }
+        String purchaser = filter.purchaser() == null ? "" : filter.purchaser().strip();
+        if (NO_PURCHASER.equalsIgnoreCase(purchaser)) {
+            where.append(" and po.purchaserId is null");
+        } else if (!purchaser.isEmpty()) {
+            where.append(" and po.purchaserId = :pid");
+            params.put("pid", Long.valueOf(purchaser));
+        }
+        if (filter.overdueOnly()) {
+            where.append(" and po.expectedDeliveryDate < :today");
+            params.put("today", LocalDate.now(clock));
         }
         if (keyword != null && !keyword.isBlank()) {
             // locate() instead of LIKE, so % and _ typed by the user are plain text.
@@ -160,12 +195,27 @@ public class PurchaseOrderTrackingService {
         for (Object[] row : byStatus.getResultList()) {
             counts.put((MaterialStatus) row[0], ((Number) row[1]).longValue());
         }
+        TypedQuery<Object[]> perPurchaser = em.createQuery("select po.purchaserId, count(po),"
+                + " sum(case when po.expectedDeliveryDate < :today then 1 else 0 end)"
+                + " from PurchaseOrder po" + where + " group by po.purchaserId", Object[].class);
+        params.forEach(perPurchaser::setParameter);
+        perPurchaser.setParameter("today", LocalDate.now(clock));
+        List<Object[]> purchaserRows = perPurchaser.getResultList();
+        Map<Long, String> purchaserNames = names(purchaserRows.stream().map(r -> (Long) r[0]).toList());
+        List<PurchaseOrderTrackingSummary.PurchaserCount> byPurchaser = purchaserRows.stream()
+                .map(r -> new PurchaseOrderTrackingSummary.PurchaserCount((Long) r[0],
+                        r[0] == null ? null : purchaserNames.get((Long) r[0]), ((Number) r[1]).longValue(),
+                        r[2] == null ? 0 : ((Number) r[2]).longValue()))
+                .sorted(Comparator.comparingLong(PurchaseOrderTrackingSummary.PurchaserCount::ongoing).reversed()
+                        .thenComparing(c -> c.purchaserId() == null ? Long.MAX_VALUE : c.purchaserId()))
+                .toList();
+        long overdue = byPurchaser.stream().mapToLong(PurchaseOrderTrackingSummary.PurchaserCount::overdue).sum();
         long total = ongoing.getSingleResult();
         long onTrack = counts.getOrDefault(MaterialStatus.ON_TRACK, 0L);
         long atRisk = counts.getOrDefault(MaterialStatus.AT_RISK, 0L);
         long delayed = counts.getOrDefault(MaterialStatus.DELAYED, 0L);
         return new PurchaseOrderTrackingSummary(total, onTrack, atRisk, delayed,
-                Math.max(0, total - onTrack - atRisk - delayed));
+                Math.max(0, total - onTrack - atRisk - delayed), overdue, byPurchaser);
     }
 
     /** One order with its follow-up tasks, records, lines and exceptions. Empty when missing or hidden. */
@@ -261,10 +311,12 @@ public class PurchaseOrderTrackingService {
 
     private Map<Long, String> names(Collection<Long> userIds) {
         List<Long> ids = userIds.stream().filter(Objects::nonNull).distinct().toList();
-        if (ids.isEmpty()) {
-            return Map.of();
+        // A HashMap, because callers look up null ids (orders without a matched purchaser)
+        // and Map.of() throws on get(null).
+        Map<Long, String> out = new HashMap<>();
+        if (!ids.isEmpty()) {
+            userRepository.findAllById(ids).forEach(u -> out.putIfAbsent(u.getId(), FollowUpRecordService.displayName(u)));
         }
-        return userRepository.findAllById(ids).stream()
-                .collect(Collectors.toMap(User::getId, FollowUpRecordService::displayName, (a, b) -> a));
+        return out;
     }
 }

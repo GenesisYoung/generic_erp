@@ -45,12 +45,16 @@ public class PurchaseOrderTrackingController {
      * @param scope   ONGOING (default: placed or partly received) or ALL
      * @param latest  ON_TRACK, AT_RISK, DELAYED or NONE (not followed up yet); empty = any
      * @param keyword part of the order number, supplier name or supplier code
+     * @param purchaser a purchaser's user id, or NONE for orders without a matched purchaser
+     * @param overdue true = only ongoing orders past their expected delivery date
      */
-    @PreAuthorize("@perm.has('menu.purchaseTracking.read')")
+    @PreAuthorize("@perm.has('menu.purchaseTracking.read') or @perm.has('menu.gmDashboard')")
     @GetMapping
     public BasicResponse list(@RequestParam(defaultValue = "ONGOING") String scope,
             @RequestParam(required = false) String latest,
             @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String purchaser,
+            @RequestParam(defaultValue = "false") boolean overdue,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         LatestFilter latestFilter = null;
@@ -63,8 +67,14 @@ public class PurchaseOrderTrackingController {
         }
         boolean ongoingOnly = !"ALL".equalsIgnoreCase(scope == null ? "" : scope.strip());
         boolean seeSamples = perm.has(PurchaseOrderTrackingService.SAMPLE_PERMISSION);
-        Page<PurchaseOrderTrackingRow> result = service.list(ongoingOnly, latestFilter, keyword, seeSamples,
-                PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE)));
+        if (purchaser != null && !purchaser.isBlank()
+                && !PurchaseOrderTrackingService.NO_PURCHASER.equalsIgnoreCase(purchaser.strip())
+                && !purchaser.strip().matches("\\d{1,18}")) {
+            return new BasicResponse(400, I18n.t("tracking.error.badFilter", purchaser), null);
+        }
+        Page<PurchaseOrderTrackingRow> result = service.list(
+                new PurchaseOrderTrackingService.Filter(ongoingOnly, latestFilter, keyword, purchaser, overdue),
+                seeSamples, PageRequest.of(Math.max(page, 0), Math.min(Math.max(size, 1), MAX_PAGE_SIZE)));
         return new BasicResponse(200, I18n.t("common.ok"), Map.of(
                 "content", result.getContent(),
                 "totalElements", result.getTotalElements(),
@@ -74,7 +84,7 @@ public class PurchaseOrderTrackingController {
     }
 
     /** One order: follow-up tasks, records, lines and exceptions. 404 when missing or not visible. */
-    @PreAuthorize("@perm.has('menu.purchaseTracking.read')")
+    @PreAuthorize("@perm.has('menu.purchaseTracking.read') or @perm.has('menu.gmDashboard')")
     @GetMapping("/{id}")
     public BasicResponse detail(@PathVariable Long id) {
         return service.detail(id, perm.has(PurchaseOrderTrackingService.SAMPLE_PERMISSION))

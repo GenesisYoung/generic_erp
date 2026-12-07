@@ -265,6 +265,9 @@ class DashboardServiceIntegrationTest {
         GmDashboard.AtRiskRow r = d.atRisk().top().get(0);
         assertEquals("SO-R", r.orderNo());
         assertEquals(2, r.latePurchaseOrders());
+        assertEquals(List.of("PO-W", "PO-Z"), r.latePoNos());
+        assertEquals(0, d.atRisk().pastDue());
+        assertEquals(1, d.atRisk().dueSoon());
 
         assertEquals(3, d.overduePurchaseOrders().active());
         assertEquals(1, d.overduePurchaseOrders().overdue());
