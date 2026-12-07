@@ -56,6 +56,7 @@ public class DashboardService {
     private static final String CUSTOMER_ORDER_SYNC_KEY = "CUSTOMER_ORDER";
     private static final String PURCHASE_ORDER_SYNC_KEY = "PURCHASE_ORDER";
     static final int AT_RISK_HORIZON_DAYS = 7;
+    static final int AT_RISK_LIST_SIZE = 100;
     private static final List<PurchaseExceptionSeverity> SERIOUS = List.of(PurchaseExceptionSeverity.URGENT,
             PurchaseExceptionSeverity.HIGH);
 
@@ -188,19 +189,27 @@ public class DashboardService {
         LocalDate today = now.toLocalDate();
 
         // 1. customer orders at risk
-        List<Object[]> risk = rows("""
-                select c.orderNo, c.customerName, c.deliveryDate, count(distinct po.id)
+        String lateWhere = """
                 from CustomerOrder c, PoCustomerLink l, PurchaseOrder po
                 where c.legacyClosed = false and c.deliveryDate is not null and c.deliveryDate <= :horizon
                   and l.customerOrderNo = c.orderNo and po.externalPoNo = l.poNo and po.status in :active
                   and po.expectedDeliveryDate is not null
-                  and (po.expectedDeliveryDate < :today or po.expectedDeliveryDate > c.deliveryDate)
-                group by c.orderNo, c.customerName, c.deliveryDate
-                order by c.deliveryDate, c.orderNo""",
-                Map.of("horizon", today.plusDays(AT_RISK_HORIZON_DAYS), "active", PO_ACTIVE, "today", today));
-        List<GmDashboard.AtRiskRow> riskRows = risk.stream().limit(LIST_SIZE)
-                .map(r -> new GmDashboard.AtRiskRow((String) r[0], (String) r[1], (LocalDate) r[2], (Long) r[3]))
+                  and (po.expectedDeliveryDate < :today or po.expectedDeliveryDate > c.deliveryDate)""";
+        Map<String, Object> lateParams = Map.of("horizon", today.plusDays(AT_RISK_HORIZON_DAYS), "active", PO_ACTIVE,
+                "today", today);
+        List<Object[]> risk = rows("select c.orderNo, c.customerName, c.deliveryDate, count(distinct po.id) "
+                + lateWhere + " group by c.orderNo, c.customerName, c.deliveryDate order by c.deliveryDate, c.orderNo",
+                lateParams);
+        Map<String, List<String>> latePos = new HashMap<>();
+        for (Object[] r : rows("select distinct c.orderNo, po.externalPoNo " + lateWhere
+                + " order by c.orderNo, po.externalPoNo", lateParams)) {
+            latePos.computeIfAbsent((String) r[0], k -> new java.util.ArrayList<>()).add((String) r[1]);
+        }
+        List<GmDashboard.AtRiskRow> riskRows = risk.stream().limit(AT_RISK_LIST_SIZE)
+                .map(r -> new GmDashboard.AtRiskRow((String) r[0], (String) r[1], (LocalDate) r[2], (Long) r[3],
+                        latePos.getOrDefault((String) r[0], List.of())))
                 .toList();
+        long riskPastDue = risk.stream().filter(r -> ((LocalDate) r[2]).isBefore(today)).count();
 
         // 2. overdue purchase orders
         Map<String, Object> overdueParams = Map.of("active", PO_ACTIVE, "today", today);
@@ -262,7 +271,8 @@ public class DashboardService {
                 .toList();
 
         return new GmDashboard(now,
-                new GmDashboard.AtRisk(risk.size(), AT_RISK_HORIZON_DAYS, riskRows),
+                new GmDashboard.AtRisk(risk.size(), riskPastDue, risk.size() - riskPastDue, AT_RISK_HORIZON_DAYS,
+                        riskRows),
                 new GmDashboard.OverduePurchaseOrders(overduePos, activePos, suppliers),
                 new GmDashboard.SeriousExceptions(excOpen, excUrgent, excPending,
                         oldest == null ? null : ChronoUnit.DAYS.between(oldest.toLocalDate(), today),

@@ -181,7 +181,43 @@ class PurchaseOrderTrackingIntegrationTest {
                 "% is plain text, not a wildcard");
 
         PurchaseOrderTrackingSummary s = tracking.summary(false);
-        assertEquals(new PurchaseOrderTrackingSummary(3, 1, 1, 0, 1), s);
+        assertEquals(3, s.ongoing());
+        assertEquals(1, s.onTrack());
+        assertEquals(1, s.atRisk());
+        assertEquals(0, s.delayed());
+        assertEquals(1, s.notFollowedUp());
+    }
+
+    @Test
+    void filtersByPurchaserAndOverdueAndCountsPerPurchaser() {
+        order("P2611001", PurchaseOrderStatus.PLACED, LocalDate.of(2026, 11, 1), TODAY.minusDays(3)); // overdue
+        order("P2611002", PurchaseOrderStatus.PLACED, LocalDate.of(2026, 11, 2), TODAY.plusDays(3));
+        PurchaseOrder nobody = order("P2611003", PurchaseOrderStatus.PLACED, LocalDate.of(2026, 11, 3),
+                TODAY.minusDays(1)); // overdue, staff code matches no user
+        nobody.setPurchaserId(null);
+        orders.save(nobody);
+        order("P2611004", PurchaseOrderStatus.RECEIVED, LocalDate.of(2026, 11, 4), TODAY.minusDays(9)); // done
+
+        PageRequest p = PageRequest.of(0, 20);
+        assertEquals(List.of("P2611001", "P2611002"), nos(tracking.list(
+                new PurchaseOrderTrackingService.Filter(true, null, null, String.valueOf(wang), false), false, p)
+                .getContent()));
+        assertEquals(List.of("P2611003"), nos(tracking.list(
+                new PurchaseOrderTrackingService.Filter(true, null, null, "none", false), false, p).getContent()));
+        assertEquals(List.of("P2611001", "P2611003"), nos(tracking.list(
+                new PurchaseOrderTrackingService.Filter(false, null, null, null, true), false, p).getContent()),
+                "overdue = ongoing and past the expected date, even when ALL orders are asked for");
+
+        PurchaseOrderTrackingSummary s = tracking.summary(false);
+        assertEquals(2, s.overdue());
+        assertEquals(2, s.byPurchaser().size());
+        PurchaseOrderTrackingSummary.PurchaserCount first = s.byPurchaser().get(0);
+        assertEquals(wang, first.purchaserId());
+        assertEquals("王采购", first.name());
+        assertEquals(2, first.ongoing());
+        assertEquals(1, first.overdue());
+        assertNull(s.byPurchaser().get(1).purchaserId());
+        assertEquals(1, s.byPurchaser().get(1).overdue());
     }
 
     @Test

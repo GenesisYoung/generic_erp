@@ -25,10 +25,19 @@ public record GmDashboard(
      * the order when it is still active and either its expected delivery date
      * has passed or it is expected after the order's delivery date.
      */
-    public record AtRisk(long count, int horizonDays, List<AtRiskRow> top) {
+    /**
+     * @param pastDue orders whose delivery date has already passed
+     * @param dueSoon orders due from today up to {@code horizonDays} days ahead
+     * @param top     every order at risk (at most {@code AT_RISK_LIST_SIZE}), earliest delivery date first
+     */
+    public record AtRisk(long count, long pastDue, long dueSoon, int horizonDays, List<AtRiskRow> top) {
     }
 
-    public record AtRiskRow(String orderNo, String customerName, LocalDate deliveryDate, long latePurchaseOrders) {
+    /**
+     * @param latePoNos the late purchase orders that buy for this customer order
+     */
+    public record AtRiskRow(String orderNo, String customerName, LocalDate deliveryDate, long latePurchaseOrders,
+            List<String> latePoNos) {
     }
 
     /** Active orders (PLACED, PARTIALLY_RECEIVED) whose expected delivery date has passed. */
