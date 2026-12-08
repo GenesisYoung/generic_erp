@@ -97,8 +97,11 @@ public class QuotationSettingsService {
     }
 
     /**
-     * The saved fees with this quotation's overrides (rate / enabled by code);
-     * the base cannot be changed per quotation.
+     * The saved fees with this quotation's overrides (rate / enabled by code).
+     * The base cannot be changed per quotation, except for 装配费 (ASSEMBLY),
+     * which can be switched between its two versions: a percentage of the
+     * material cost (MATERIAL, the old 装卸费 way) or a fixed amount per unit
+     * (FIXED).
      */
     public List<Fee> withOverrides(List<Fee> saved, List<Fee> overrides) {
         if (overrides == null || overrides.isEmpty()) {
@@ -112,8 +115,14 @@ public class QuotationSettingsService {
             if (o == null) {
                 out.add(f);
             } else {
-                checkFee(f.base(), o.ratePercent());
-                out.add(new Fee(f.code(), f.base(), o.ratePercent(), o.enabled()));
+                String base = f.base();
+                if (QuotationFeeCode.ASSEMBLY.name().equals(f.code()) && o.base() != null
+                        && !o.base().equals(base)) {
+                    checkAssemblyBase(o.base());
+                    base = o.base();
+                }
+                checkFee(base, o.ratePercent());
+                out.add(new Fee(f.code(), base, o.ratePercent(), o.enabled()));
             }
         }
         return out;
@@ -131,6 +140,11 @@ public class QuotationSettingsService {
                 throw new QuotationException(400, "quotation.error.feeUnknown");
             }
             if (f.base() == null || !bases.contains(f.base())) {
+                throw new QuotationException(400, "quotation.error.feeBase");
+            }
+            if (QuotationFeeCode.ASSEMBLY.name().equals(f.code())) {
+                checkAssemblyBase(f.base());
+            } else if (QuotationFeeBase.FIXED.name().equals(f.base())) {
                 throw new QuotationException(400, "quotation.error.feeBase");
             }
             checkFee(f.base(), f.ratePercent());
@@ -153,6 +167,13 @@ public class QuotationSettingsService {
             checkRate(t.ratePercent());
         }
         return tiers.stream().sorted((a, b) -> a.minQty().compareTo(b.minQty())).toList();
+    }
+
+    /** 装配费 has two versions: a percentage of the material cost (MATERIAL) or a fixed amount per unit (FIXED). */
+    static void checkAssemblyBase(String base) {
+        if (!QuotationFeeBase.MATERIAL.name().equals(base) && !QuotationFeeBase.FIXED.name().equals(base)) {
+            throw new QuotationException(400, "quotation.error.assemblyBase");
+        }
     }
 
     /** A percentage from 0 to 100, or for a FIXED fee an amount from 0 to {@link #MAX_FIXED}. */
