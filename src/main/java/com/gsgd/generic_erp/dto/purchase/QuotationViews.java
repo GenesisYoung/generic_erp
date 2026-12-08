@@ -163,7 +163,52 @@ public final class QuotationViews {
             BigDecimal materialCost, List<FeeAmount> fees, BigDecimal costBeforeProfit, BigDecimal marginRate,
             BigDecimal marginTierMin, boolean marginOverridden, BigDecimal profit, BigDecimal totalPrice,
             BigDecimal unitPrice, String currency, int missingPriceCount, int priceWarningCount,
-            List<String> warnings, LocalDateTime generatedAt, List<UnitCalc> units) {
+            List<String> warnings, LocalDateTime generatedAt, List<UnitCalc> units, String bomSource,
+            List<BomDifference> bomDifferences) {
+
+        /** A plan priced from the order BOM, not yet compared with the standard BOM. */
+        public Plan(OrderSummary order, List<OrderLine> lines, List<Item> productItems, List<Item> packagingItems,
+                BigDecimal productMaterialCost, BigDecimal packagingMaterialCost, BigDecimal materialCost,
+                List<FeeAmount> fees, BigDecimal costBeforeProfit, BigDecimal marginRate, BigDecimal marginTierMin,
+                boolean marginOverridden, BigDecimal profit, BigDecimal totalPrice, BigDecimal unitPrice,
+                String currency, int missingPriceCount, int priceWarningCount, List<String> warnings,
+                LocalDateTime generatedAt, List<UnitCalc> units) {
+            this(order, lines, productItems, packagingItems, productMaterialCost, packagingMaterialCost,
+                    materialCost, fees, costBeforeProfit, marginRate, marginTierMin, marginOverridden, profit,
+                    totalPrice, unitPrice, currency, missingPriceCount, priceWarningCount, warnings, generatedAt,
+                    units, BOM_SOURCE_ORDER, List.of());
+        }
+
+        /** The same plan with the BOM it was priced from and its differences from the other BOM. */
+        public Plan withBom(String source, List<BomDifference> differences) {
+            return new Plan(order, lines, productItems, packagingItems, productMaterialCost, packagingMaterialCost,
+                    materialCost, fees, costBeforeProfit, marginRate, marginTierMin, marginOverridden, profit,
+                    totalPrice, unitPrice, currency, missingPriceCount, priceWarningCount, warnings, generatedAt,
+                    units, source, List.copyOf(differences));
+        }
+    }
+
+    /** The product part of the quotation comes from the order BOM (ORDBOM1/ORDBOM2, default). */
+    public static final String BOM_SOURCE_ORDER = "ORDER";
+    /** The product part of the quotation comes from the standard BOM (产品资料 > 产品BOM, PRODBOM). */
+    public static final String BOM_SOURCE_STANDARD = "STANDARD";
+
+    /** A priced part of the standard BOM that the order BOM does not have. */
+    public static final String DIFF_MISSING_IN_ORDER = "MISSING_IN_ORDER";
+    /** A priced part of the order BOM that the standard BOM does not have (an added or swapped part). */
+    public static final String DIFF_NOT_IN_STANDARD = "NOT_IN_STANDARD";
+    /** A part in both BOMs with a different quantity per finished product. */
+    public static final String DIFF_QTY = "QTY";
+
+    /**
+     * One difference between the order BOM and the standard BOM of an order
+     * line's product, compared on the parts that are priced (bought parts
+     * and outsourced processing). Quantities are per ONE finished product
+     * (null where the BOM does not have the part). {@code type}: one of the
+     * DIFF_ constants.
+     */
+    public record BomDifference(String lineId, String productCode, String type, String materialCode,
+            String materialName, String spec, BigDecimal orderQtyPerUnit, BigDecimal standardQtyPerUnit) {
     }
 
     /**
@@ -174,13 +219,20 @@ public final class QuotationViews {
      * unit price including tax typed in by the purchaser, for a material
      * without any price; it wins over every other price (0 or less = none). {@code fees}: rate
      * overrides by code for this quotation only. {@code marginRate}: fixed
-     * margin instead of the tier (null = tier).
+     * margin instead of the tier (null = tier). {@code bomSource}: ORDER
+     * (or null) prices the product part from the order BOM, STANDARD from the
+     * standard BOM (产品资料 > 产品BOM); packaging always comes from the order.
      */
     public record CalculateRequest(Map<String, String> selections, List<Fee> fees, BigDecimal marginRate,
-            Map<String, BigDecimal> manualPrices) {
+            Map<String, BigDecimal> manualPrices, String bomSource) {
 
         public CalculateRequest(Map<String, String> selections, List<Fee> fees, BigDecimal marginRate) {
-            this(selections, fees, marginRate, null);
+            this(selections, fees, marginRate, null, null);
+        }
+
+        public CalculateRequest(Map<String, String> selections, List<Fee> fees, BigDecimal marginRate,
+                Map<String, BigDecimal> manualPrices) {
+            this(selections, fees, marginRate, manualPrices, null);
         }
     }
 }

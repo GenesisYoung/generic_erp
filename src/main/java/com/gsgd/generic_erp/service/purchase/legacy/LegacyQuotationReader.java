@@ -106,11 +106,34 @@ public interface LegacyQuotationReader {
      * line, {@code lastPurchase} where it comes from (null when not known).
      * {@code processing}: a part with sub-parts that an outsourced processor
      * makes for us (PRODUCT.MADETYPE = 3): its processing fee is priced too.
+     * {@code boughtParent}: a bought part (PRODUCT.MADETYPE = 0, not virtual)
+     * that has sub-lines. Only its sub-lines are priced, so the quotation warns
+     * about it (order 26398: the discontinued radar module 602-100229 held the
+     * driver and wires as sub-lines, and its own cost was left out).
      */
     record BomLineRow(String bomKind, String bomCode, String lineId, String productCode, BigDecimal orderQty,
             Integer lineNo, Integer level, String materialCode, String materialName, String spec, String unit,
             String materialClass, BigDecimal qtyPerUnit, boolean leaf, BigDecimal basePrice, String lineKey,
-            String parentKey, LastPurchase lastPurchase, boolean processing, String fallbackFrom) {
+            String parentKey, LastPurchase lastPurchase, boolean processing, String fallbackFrom,
+            boolean boughtParent) {
+
+        public BomLineRow(String bomKind, String bomCode, String lineId, String productCode, BigDecimal orderQty,
+                Integer lineNo, Integer level, String materialCode, String materialName, String spec, String unit,
+                String materialClass, BigDecimal qtyPerUnit, boolean leaf, BigDecimal basePrice, String lineKey,
+                String parentKey, LastPurchase lastPurchase, boolean processing, String fallbackFrom) {
+            this(bomKind, bomCode, lineId, productCode, orderQty, lineNo, level, materialCode, materialName, spec,
+                    unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, lastPurchase, processing,
+                    fallbackFrom, false);
+        }
+
+        /** This line moved to another order line, BOM kind and key prefix (the standard BOM of an order line). */
+        public BomLineRow relocate(String newBomKind, String newLineId, String newProductCode,
+                BigDecimal newOrderQty, String keyPrefix) {
+            return new BomLineRow(newBomKind, bomCode, newLineId, newProductCode, newOrderQty, lineNo, level,
+                    materialCode, materialName, spec, unit, materialClass, qtyPerUnit, leaf, basePrice,
+                    lineKey == null ? null : keyPrefix + lineKey, parentKey == null ? null : keyPrefix + parentKey,
+                    lastPurchase, processing, fallbackFrom, boughtParent);
+        }
 
         /**
          * @param fallbackFrom set only on packaging lines borrowed because the
@@ -123,7 +146,7 @@ public interface LegacyQuotationReader {
                 String parentKey, LastPurchase lastPurchase, boolean processing) {
             this(bomKind, bomCode, lineId, productCode, orderQty, lineNo, level, materialCode, materialName, spec,
                     unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, lastPurchase, processing,
-                    null);
+                    null, false);
         }
 
         public BomLineRow(String bomKind, String bomCode, String lineId, String productCode, BigDecimal orderQty,
@@ -131,7 +154,7 @@ public interface LegacyQuotationReader {
                 String materialClass, BigDecimal qtyPerUnit, boolean leaf, BigDecimal basePrice, String lineKey,
                 String parentKey) {
             this(bomKind, bomCode, lineId, productCode, orderQty, lineNo, level, materialCode, materialName, spec,
-                    unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, null, false, null);
+                    unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, null, false, null, false);
         }
 
         public BomLineRow(String bomKind, String bomCode, String lineId, String productCode, BigDecimal orderQty,
@@ -139,7 +162,8 @@ public interface LegacyQuotationReader {
                 String materialClass, BigDecimal qtyPerUnit, boolean leaf, BigDecimal basePrice, String lineKey,
                 String parentKey, LastPurchase lastPurchase) {
             this(bomKind, bomCode, lineId, productCode, orderQty, lineNo, level, materialCode, materialName, spec,
-                    unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, lastPurchase, false, null);
+                    unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, lastPurchase, false, null,
+                    false);
         }
     }
 

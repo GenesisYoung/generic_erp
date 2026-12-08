@@ -22,6 +22,7 @@ import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 import com.gsgd.generic_erp.configuration.i18n.I18n;
+import com.gsgd.generic_erp.dto.purchase.QuotationViews.BomDifference;
 import com.gsgd.generic_erp.dto.purchase.QuotationViews.FeeAmount;
 import com.gsgd.generic_erp.dto.purchase.QuotationViews.Item;
 import com.gsgd.generic_erp.dto.purchase.QuotationViews.OrderLine;
@@ -91,6 +92,8 @@ public final class QuotationExcelExporter {
         r = pair(sh, r, I18n.t(locale, "quotation.excel.deliveryDate"), date(o.deliveryDate()), st);
         r = pair(sh, r, I18n.t(locale, "quotation.excel.planNo"), join(o.planNo(), date(o.planDate())), st);
         r = pair(sh, r, I18n.t(locale, "quotation.excel.bomStatus"), I18n.t(locale, "quotation.bom." + o.bomStatus()), st);
+        r = pair(sh, r, I18n.t(locale, "quotation.excel.bomSource"), I18n.t(locale, "quotation.bomSource."
+                + (plan.bomSource() == null ? QuotationViews.BOM_SOURCE_ORDER : plan.bomSource())), st);
         r = pair(sh, r, I18n.t(locale, "quotation.excel.currency"),
                 plan.currency() == null ? "" : plan.currency(), st);
         r = pair(sh, r, I18n.t(locale, "quotation.excel.generatedAt"),
@@ -189,11 +192,41 @@ public final class QuotationExcelExporter {
             }
         }
 
+        if (plan.bomDifferences() != null && !plan.bomDifferences().isEmpty()) {
+            r++;
+            r = bomDifferences(sh, r, plan.bomDifferences(), locale, st);
+        }
+
         int[] widths = { 8, 16, 16, 8, 16, 24, 36, 8, 12, 12, 12, 26, 12, 14, 14, 12, 12, 12, 14, 12 };
         for (int c = 0; c < widths.length; c++) {
             sh.setColumnWidth(c, widths[c] * 256);
         }
         sh.createFreezePane(0, 1);
+    }
+
+    private static final String[] DIFF_HEADERS = { "no", "product", "diffType", "materialCode", "materialName",
+        "spec", "orderBomQty", "standardBomQty" };
+
+    /** Parts where the order BOM and the standard BOM (产品资料 > 产品BOM) differ, quantities per unit. */
+    private static int bomDifferences(Sheet sh, int r, List<BomDifference> diffs, Locale locale, Styles st) {
+        r = section(sh, r, I18n.t(locale, "quotation.excel.bomDifferences"), st);
+        Row h = sh.createRow(r++);
+        for (int c = 0; c < DIFF_HEADERS.length; c++) {
+            text(h, c, I18n.t(locale, "quotation.excel.col." + DIFF_HEADERS[c]), st.header);
+        }
+        int n = 1;
+        for (BomDifference d : diffs) {
+            Row row = sh.createRow(r++);
+            num(row, 0, BigDecimal.valueOf(n++), st.cell);
+            text(row, 1, d.productCode(), st.cell);
+            text(row, 2, I18n.t(locale, "quotation.diff." + d.type()), st.warn);
+            text(row, 3, d.materialCode(), st.cell);
+            text(row, 4, d.materialName(), st.cell);
+            text(row, 5, d.spec(), st.cell);
+            num(row, 6, d.orderQtyPerUnit(), st.qty);
+            num(row, 7, d.standardQtyPerUnit(), st.qty);
+        }
+        return r;
     }
 
     /** Total production quantity: all order line quantities (the order total when no line has one). */

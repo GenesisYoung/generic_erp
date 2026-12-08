@@ -169,4 +169,104 @@ class QuotationServiceTest {
         assertEquals(List.of(), QuotationService.withPackagingFallback(reader, "O-1", rows, List.of(), notes));
         assertEquals(1, notes.size());
     }
+
+    // Order 26398-W53 (checked on the old ERP 2026-12-08): the order BOM still has the discontinued radar
+    // module 602-100229 as a bought parent of 排针 and 驱动, and LED 111-A65021; the standard BOM has radar
+    // module 102-400027 next to them and LED 111-A65002.
+    static BomLineRow bom(String bomCode, String key, String parent, String material, String name, String qty,
+            boolean leaf, boolean boughtParent) {
+        return new BomLineRow("PRODBOM".equals(bomCode) ? null : "PRODUCT", bomCode, "PRODBOM".equals(bomCode)
+                ? "CHA422-903-W2713H" : "L1", "CHA422-903-W2713H", BigDecimal.ONE, 1, 1, material, name, null,
+                "PCS", "1", new BigDecimal(qty), leaf, null, key, parent, null, false, null, boughtParent);
+    }
+
+    static List<BomLineRow> orderBom26398() {
+        return List.of(
+                bom("0D92", "o1", null, "903-W2713H", "WP27-20W", "1", false, false),
+                bom("0D92", "o2", "o1", "601-10931H", "PCBA LED灯板", "1", false, false),
+                bom("0D92", "o3", "o2", "111-A65021", "灯珠", "72", true, false),
+                bom("0D92", "o4", "o1", "602-100229", "雷达微波模块（永久停用）", "1", false, true),
+                bom("0D92", "o5", "o4", "209-D00035", "贴片排针", "1", true, false),
+                bom("0D92", "o6", "o4", "101-SF0001", "驱动", "1", true, false),
+                new BomLineRow("PACKAGING", "0D92", "L1", "CHA422-903-W2713H", BigDecimal.ONE, 1, 1, "301-W27001",
+                        "白盒", null, "PCS", "3", BigDecimal.ONE, true, null, "k1", null));
+    }
+
+    static List<BomLineRow> standardBom26398() {
+        return List.of(
+                bom("PRODBOM", "s1", null, "903-W2713H", "WP27-20W", "1", false, false),
+                bom("PRODBOM", "s2", "s1", "601-10931H", "PCBA LED灯板", "1", false, false),
+                bom("PRODBOM", "s3", "s2", "111-A65002", "灯珠", "72", true, false),
+                bom("PRODBOM", "s4", "s1", "102-400027", "雷达微波模块", "1", true, false),
+                bom("PRODBOM", "s5", "s1", "209-D00035", "贴片排针", "1", true, false),
+                bom("PRODBOM", "s6", "s1", "101-SF0001", "驱动", "1", true, false),
+                new BomLineRow("PACKAGING", "PKPRODBOM", "CHA422-903-W2713H", "CHA422-903-W2713H", BigDecimal.ONE,
+                        1, 1, "302-000001", "外箱", null, "PCS", "3", BigDecimal.ONE, true, null, "k9", null));
+    }
+
+    static List<OrderLineRow> order26398() {
+        return List.of(new OrderLineRow("26398-W53", "C1", "Customer", LocalDate.of(2026, 11, 17), null, null,
+                null, "L1", "CHA422-903-W2713H", "WP27-20W", null, new BigDecimal("100"), "PCS", "0D92", "0D92",
+                null, null));
+    }
+
+    @Test
+    void theOrderBomIsComparedWithTheStandardBomAndStaysTheDefault() {
+        when(reader.partBomLines("CHA422-903-W2713H")).thenReturn(standardBom26398());
+        List<String> notes = new java.util.ArrayList<>();
+        QuotationService.BomChoice c = service(reader).withStandardBom(reader, order26398(), orderBom26398(),
+                "ORDER", notes);
+
+        assertEquals(orderBom26398(), c.rows(), "the order BOM is priced unchanged");
+        assertEquals(List.of("MISSING_IN_ORDER 111-A65002", "MISSING_IN_ORDER 102-400027",
+                "NOT_IN_STANDARD 111-A65021"),
+                c.differences().stream().map(d -> d.type() + " " + d.materialCode()).toList(),
+                "排针 and 驱动 only moved to another parent: not a difference");
+        assertEquals(0, new BigDecimal("72").compareTo(c.differences().get(0).standardQtyPerUnit()));
+        assertEquals(3, notes.size(), notes.toString());
+        assertTrue(notes.get(0).contains("3"), "differences counted: " + notes.get(0));
+        assertTrue(notes.get(1).contains("602-100229"), "bought parent left unpriced: " + notes.get(1));
+        assertTrue(notes.get(2).contains("602-100229"), "discontinued part: " + notes.get(2));
+    }
+
+    @Test
+    void theQuotationCanSwitchToTheStandardBomKeepingTheOrdersPackaging() {
+        when(reader.partBomLines("CHA422-903-W2713H")).thenReturn(standardBom26398());
+        List<String> notes = new java.util.ArrayList<>();
+        QuotationService.BomChoice c = service(reader).withStandardBom(reader, order26398(), orderBom26398(),
+                "STANDARD", notes);
+
+        assertEquals(List.of("903-W2713H", "601-10931H", "111-A65002", "102-400027", "209-D00035", "101-SF0001",
+                "301-W27001"), c.rows().stream().map(BomLineRow::materialCode).toList(),
+                "standard product rows, then the order's own packaging; PKPRODBOM is not used");
+        BomLineRow radar = c.rows().get(3);
+        assertEquals("L1", radar.lineId());
+        assertEquals("PRODUCT", radar.bomKind());
+        assertEquals(0, new BigDecimal("100").compareTo(radar.orderQty()));
+        assertEquals("SL1/s1", radar.parentKey());
+        assertEquals(3, c.differences().size());
+        assertTrue(notes.stream().noneMatch(n -> n.contains("602-100229")),
+                "the stale order BOM is no longer priced: " + notes);
+    }
+
+    @Test
+    void withoutAStandardBomTheOrderBomIsUsedAndSaysSo() {
+        List<String> notes = new java.util.ArrayList<>();
+        QuotationService.BomChoice c = service(reader).withStandardBom(reader, order26398(), orderBom26398(),
+                "STANDARD", notes);
+        assertEquals(orderBom26398(), c.rows());
+        assertTrue(notes.get(0).contains("CHA422-903-W2713H"), notes.toString());
+
+        when(reader.partBomLines(any())).thenThrow(new IllegalStateException("down"));
+        List<String> notes2 = new java.util.ArrayList<>();
+        assertEquals(orderBom26398(), service(reader).withStandardBom(reader, order26398(), orderBom26398(),
+                "STANDARD", notes2).rows(), "a failing standard BOM query does not stop the quotation");
+    }
+
+    @Test
+    void theBomSourceIsOrderOrStandard() {
+        assertEquals("ORDER", QuotationService.bomSource(null));
+        assertEquals("STANDARD", QuotationService.bomSource(" standard "));
+        assertThrows(QuotationException.class, () -> QuotationService.bomSource("OTHER"));
+    }
 }
