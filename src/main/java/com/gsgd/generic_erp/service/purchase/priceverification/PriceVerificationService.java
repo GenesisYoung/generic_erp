@@ -66,6 +66,21 @@ public class PriceVerificationService {
     @Value("${erp.purchase.quotation.packaging-class-prefixes:3}")
     private List<String> packagingClassPrefixes = List.of("3");
 
+    /**
+     * Part classes (PRODUCT.CLAS, else the part code) that are finished goods
+     * (成品) and semi-finished goods (半成品). Codes follow their class: 903-W2713H
+     * is a finished lamp, 601 PCBA / 602 module / 603 kit / 604 accessory pack
+     * are semi-finished (order 26xxx BOM checked 2026-12-08). Being a sub-part of
+     * another BOM does NOT make a part semi-finished: 903-W2713H is a sub-part
+     * of the customer variant CHA422-903-W2713H. Parts matching neither list fall
+     * back to that rule.
+     */
+    @Value("${erp.purchase.price-verification.finished-prefixes:9}")
+    List<String> finishedPrefixes = List.of("9");
+
+    @Value("${erp.purchase.price-verification.semi-prefixes:6}")
+    List<String> semiPrefixes = List.of("6");
+
     Clock clock = Clock.systemUTC();
 
     /** True when the old ERP is connected and the part queries are set. */
@@ -90,7 +105,9 @@ public class PriceVerificationService {
         LegacyErpProperties props = legacyProperties.getIfAvailable();
         int limit = props == null ? 50 : props.getQuotation().getPartSearchLimit();
         try {
-            return reader.parts(kw, k, limit).stream().map(PriceVerificationService::part).toList();
+            // The kind is decided here (by class), so the query reads every kind and this filters.
+            return reader.parts(kw, "ALL", limit * 4).stream().map(this::part)
+                    .filter(p -> "ALL".equals(k) || k.equals(p.kind())).limit(limit).toList();
         } catch (RuntimeException e) {
             log.warn("Price verification: searching parts in the old ERP failed for '{}'", kw, e);
             throw new QuotationException(502, "quotation.error.legacyRead");
@@ -108,10 +125,34 @@ public class PriceVerificationService {
         };
     }
 
-    static Part part(PartRow r) {
+    Part part(PartRow r) {
         return new Part(r.code(), r.name(), r.spec(), r.unit(), r.partClass(), r.className(), r.madeType(),
-                r.usedAsComponent() ? PriceVerificationViews.KIND_SEMI : PriceVerificationViews.KIND_FINISHED,
-                r.hasProductBom(), r.hasPackagingBom());
+                kind(r), r.hasProductBom(), r.hasPackagingBom());
+    }
+
+    /** FINISHED or SEMI: by class (else code) prefix, else by whether another BOM uses the part. */
+    String kind(PartRow r) {
+        for (String key : new String[] { r.partClass(), r.code() }) {
+            if (startsWithAny(key, finishedPrefixes)) {
+                return PriceVerificationViews.KIND_FINISHED;
+            }
+            if (startsWithAny(key, semiPrefixes)) {
+                return PriceVerificationViews.KIND_SEMI;
+            }
+        }
+        return r.usedAsComponent() ? PriceVerificationViews.KIND_SEMI : PriceVerificationViews.KIND_FINISHED;
+    }
+
+    private static boolean startsWithAny(String s, List<String> prefixes) {
+        if (s == null || prefixes == null) {
+            return false;
+        }
+        for (String p : prefixes) {
+            if (p != null && !p.isBlank() && s.startsWith(p.strip())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The priced standard BOM of one part, with the purchaser's choices. */
@@ -128,7 +169,7 @@ public class PriceVerificationService {
         List<PriceRow> prices;
         try {
             part = reader.parts(code, "ALL", 20).stream().filter(r -> code.equalsIgnoreCase(r.code())).findFirst()
-                    .map(PriceVerificationService::part).orElse(null);
+                    .map(this::part).orElse(null);
             bomLines = reader.partBomLines(code);
             Set<String> materials = new LinkedHashSet<>();
             for (BomLineRow b : bomLines) {

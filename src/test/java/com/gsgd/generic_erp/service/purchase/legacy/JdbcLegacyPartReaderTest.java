@@ -27,7 +27,10 @@ class JdbcLegacyPartReaderTest {
             SELECT NULL AS bom_kind, 'PRODBOM' AS bom_code, :partCode AS line_id, :partCode AS product_code,
                    1 AS order_qty, 1 AS line_no, 1 AS bom_level, 'M1' AS material_code, 'name' AS material_name,
                    '' AS spec, 'PCS' AS unit, '202' AS material_class, 2 AS qty_per_unit, 1 AS leaf,
-                   NULL AS base_price, 'P1' AS line_key, NULL AS parent_key
+                   NULL AS base_price, 'P1' AS line_key, NULL AS parent_key,
+                   2.5 AS hist_price, 'S7' AS hist_supplier_code, 'S7 Ltd' AS hist_supplier_name,
+                   DATE '2026-10-05' AS hist_purchase_date, 'P26-3' AS hist_po_no, '26398-W1' AS hist_order_no,
+                   13 AS hist_tax_rate, 'RMB' AS hist_currency
             FROM parts WHERE code = :partCode
             """;
     private static final String PRICE = "SELECT 1 AS material_code FROM parts WHERE code IN (:materialCodes)";
@@ -56,6 +59,8 @@ class JdbcLegacyPartReaderTest {
         List<LegacyQuotationReader.BomLineRow> bom = reader.partBomLines(" X1 ");
         assertEquals(1, bom.size());
         assertEquals("X1", bom.get(0).lineId());
+        assertEquals("26398-W1", bom.get(0).orderHistory().orderNo());
+        assertEquals("S7 Ltd", bom.get(0).orderHistory().supplierName());
         assertEquals(List.of(), reader.partBomLines(" "));
     }
 

@@ -27,6 +27,7 @@ import com.gsgd.generic_erp.dto.purchase.QuotationViews.Settings;
 import com.gsgd.generic_erp.dto.purchase.QuotationViews.SupplierPrice;
 import com.gsgd.generic_erp.dto.purchase.QuotationViews.UnitCalc;
 import com.gsgd.generic_erp.enums.QuotationFeeBase;
+import com.gsgd.generic_erp.service.purchase.legacy.LegacyQuotationReader;
 import com.gsgd.generic_erp.service.purchase.legacy.LegacyQuotationReader.BomLineRow;
 import com.gsgd.generic_erp.service.purchase.legacy.LegacyQuotationReader.LastPurchase;
 import com.gsgd.generic_erp.service.purchase.legacy.LegacyQuotationReader.PriceRow;
@@ -151,7 +152,12 @@ public final class QuotationCalculator {
                     : suppliers.getOrDefault(row.materialCode(),
                             processors.getOrDefault(row.materialCode(), List.of()));
             SupplierPrice last = processing ? null : lastPurchaseOffer(row);
+            SupplierPrice history = processing ? null : orderHistoryOffer(row);
             List<SupplierPrice> offers = new ArrayList<>();
+            // Price verification: what was paid for this part's earlier sales orders comes first.
+            if (history != null) {
+                offers.add(history);
+            }
             if (last != null) {
                 offers.add(last);
             }
@@ -197,16 +203,17 @@ public final class QuotationCalculator {
                     priceWarnings++;
                 }
             }
-            boolean fromLast = chosen != null && chosen == last;
+            boolean fromLast = chosen != null && (chosen == last || chosen == history);
             Item item = new Item(kind, row.bomCode(), row.lineId(), row.productCode(), row.lineNo(), row.level(),
                     row.materialCode(), row.materialName(), row.spec(), row.unit(), row.materialClass(), perUnit,
                     orderQty, totalQty, offers, chosen == null ? null : chosen.key(),
                     chosen == null ? null : chosen.supplierCode(), chosen == null ? null : chosen.supplierName(),
                     unitPrice, amount, cheapest, row.basePrice(), check,
-                    chosen == null ? null : chosen.source(), fromLast ? last.purchaseDate() : null,
-                    fromLast ? last.poNo() : null,
+                    chosen == null ? null : chosen.source(), fromLast ? chosen.purchaseDate() : null,
+                    fromLast ? chosen.poNo() : null,
                     processing ? QuotationViews.ITEM_PROCESSING : QuotationViews.ITEM_MATERIAL,
-                    unitPrice == null ? null : unitPrice.multiply(perUnit).setScale(UNIT, RoundingMode.HALF_UP));
+                    unitPrice == null ? null : unitPrice.multiply(perUnit).setScale(UNIT, RoundingMode.HALF_UP),
+                    chosen != null && chosen == history ? history.orderNo() : null);
             (KIND_PACKAGING.equals(kind) ? packaging : product).add(item);
         }
 
@@ -490,6 +497,17 @@ public final class QuotationCalculator {
     }
 
     /** The material's last purchase price as an offer; null when it was never bought (or the supplier is unknown). */
+    /** The price paid for an earlier sales order of the same part (price verification only), or null. */
+    static SupplierPrice orderHistoryOffer(BomLineRow row) {
+        LegacyQuotationReader.OrderHistory h = row.orderHistory();
+        if (h == null || h.price() == null || h.price().signum() <= 0) {
+            return null;
+        }
+        return new SupplierPrice(SupplierPrice.ORDER_HISTORY_KEY, QuotationViews.PRICE_SOURCE_ORDER_HISTORY,
+                h.supplierCode(), h.supplierName(), h.price(), h.taxRate(), h.currency(), null, null, h.date(),
+                h.poNo(), h.orderNo());
+    }
+
     static SupplierPrice lastPurchaseOffer(BomLineRow row) {
         LastPurchase lp = row.lastPurchase();
         if (lp == null || lp.supplierCode() == null || row.basePrice() == null || row.basePrice().signum() <= 0) {

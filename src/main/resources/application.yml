@@ -114,6 +114,12 @@ erp:
       # these are sample orders and are listed only to holders of data.purchaseOrder.sample
       # (purchasers, decided 2026-12-01); comma separated, ignoring case.
       sample-po-prefixes: ${ERP_TRACKING_SAMPLE_PO_PREFIXES:YP}
+    price-verification:
+      # 采购价格核查: part classes (PRODUCT.CLAS, else part code) of finished goods (成品) and
+      # semi-finished goods (半成品). 903-... = finished lamp; 601 PCBA, 602 module, 603 kit,
+      # 604 accessory pack = semi-finished (seen in order BOM 903-W2713H, 2026-12-08).
+      finished-prefixes: ${ERP_PRICE_VERIFICATION_FINISHED_CLASSES:9}
+      semi-prefixes: ${ERP_PRICE_VERIFICATION_SEMI_CLASSES:6}
     quotation:
       # 报价方案: a BOM line counts as packaging when its material class (PRODUCT.CLAS) starts with one
       # of these (3xx = packaging in PRODCLAS, checked 2026-11-24), unless it comes from a packaging BOM.
@@ -587,9 +593,12 @@ erp:
       # Standard BOM tables (schema dump 2026-11): PRODBOM = product BOM, one row per parent ->
       # sub-part (MPROD -> SUBPROD, QTY = usage per ONE parent like ORDBOM2, VIRTUAL, SERIAL);
       # PKPRODBOM = standard packaging BOM, same columns (83 rows). A part is listed when it is
-      # the parent (MPROD) of at least one row. Semi-finished (半成品) = also a SUBPROD of
-      # another PRODBOM row; finished (成品) = never a SUBPROD. Not yet checked on real data:
-      # run Implementation Doc/Price Verification/legacy_part_bom_check.sql.
+      # the parent (MPROD) of at least one row. Finished / semi-finished is decided by class in
+      # the application (erp.purchase.price-verification.*-prefixes: 9xx finished, 6xx semi),
+      # not by used_as_component: 903-W2713H is a sub-part of the customer variant
+      # CHA422-903-W2713H. CHECKED 2026-12-08 on order 903-W2713H: MPROD/SUBPROD are PRODUCT
+      # codes, QTY is the usage per ONE parent (6 screws per kit, 72 LEDs per board, 0.001 glue),
+      # virtual kits (603-..., VIRTUAL = 1) have their parts under them.
       # Blank either query to switch the price verification page off.
       part-search-limit: 50
       part-query: |
@@ -682,6 +691,14 @@ erp:
             lp.po_no                                              AS last_po_no,
             lp.tax_rate                                           AS last_tax_rate,
             lp.currency                                           AS last_currency,
+            hp.price                                              AS hist_price,
+            hp.supplier_code                                      AS hist_supplier_code,
+            RTRIM(hs.CNAME)                                       AS hist_supplier_name,
+            hp.purchase_date                                      AS hist_purchase_date,
+            hp.po_no                                              AS hist_po_no,
+            hp.order_no                                           AS hist_order_no,
+            hp.tax_rate                                           AS hist_tax_rate,
+            hp.currency                                           AS hist_currency,
             CASE WHEN pr.MADETYPE = 3 AND ch.n IS NOT NULL THEN 1 ELSE 0 END AS processing,
             CASE WHEN ch.n IS NOT NULL AND ISNULL(t.virtual_flag, 0) = 0 AND pr.MADETYPE = 0
                  THEN 1 ELSE 0 END                                AS bought_parent,
@@ -704,6 +721,28 @@ erp:
             ORDER BY oh.SDATE DESC, oh.INDATETIME DESC, oh.CODE DESC, o.SERIAL DESC
         ) lp
         LEFT JOIN SUPPLIER ls WITH (NOLOCK) ON ls.CODE = lp.supplier_code
+        -- Price paid for an EARLIER SALES ORDER of this part (decided 2026-12-08, comes first):
+        -- order line ORDCORD2.PROD = :partCode -> purchase plan line PLANORDER2.FROMORDERI ->
+        -- audited PO line ORDSPHS2.PLANERI with this material. Newest sales order first, then
+        -- the newest PO of it. Tax-inclusive like the last purchase price.
+        OUTER APPLY (
+            SELECT TOP 1 COALESCE(NULLIF(o.PRICETAX, 0), o.PRICE) AS price,
+                   COALESCE(NULLIF(RTRIM(o.SUPP), ''), RTRIM(oh.SUPP)) AS supplier_code,
+                   oh.SDATE AS purchase_date, RTRIM(oh.CODE) AS po_no, RTRIM(co.CODE) AS order_no,
+                   CASE WHEN o.PRICETAX > o.PRICE THEN ROUND((o.PRICETAX / o.PRICE - 1) * 100, 0)
+                        ELSE 0 END AS tax_rate,
+                   COALESCE(NULLIF(RTRIM(o.CURR), ''), RTRIM(oh.CURR)) AS currency
+            FROM ORDCORD2 cl WITH (NOLOCK)
+            JOIN ORDCORD1 co   WITH (NOLOCK) ON co.ERI = cl.MASTERI
+            JOIN PLANORDER2 pl WITH (NOLOCK) ON pl.FROMORDERI = cl.ERI
+            JOIN ORDSPHS2 o    WITH (NOLOCK) ON o.PLANERI = pl.ERI
+            JOIN ORDSPHS1 oh   WITH (NOLOCK) ON oh.ERI = o.MASTERI
+            WHERE cl.PROD = :partCode AND o.PROD = t.material_code
+              AND COALESCE(NULLIF(o.PRICETAX, 0), o.PRICE) > 0
+              AND ISNULL(oh.SCRUTINY, '') <> ''
+            ORDER BY co.SDATE DESC, co.CODE DESC, oh.SDATE DESC, oh.CODE DESC, o.SERIAL DESC
+        ) hp
+        LEFT JOIN SUPPLIER hs WITH (NOLOCK) ON hs.CODE = hp.supplier_code
         ORDER BY t.kind_order, t.sort_path
         OPTION (MAXRECURSION 20)
     customer-order:
