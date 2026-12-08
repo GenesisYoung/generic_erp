@@ -65,6 +65,12 @@ class PriceVerificationServiceTest {
         when(reader.partsSupported()).thenReturn(true);
         when(reader.parts(eq("H58"), eq("ALL"), anyInt())).thenReturn(List.of(partRow("H58-1", false),
                 partRow("H58-2", true)));
+        when(reader.parts(eq("W2713"), eq("ALL"), anyInt())).thenReturn(List.of(
+                // a finished lamp that is also a sub-part of a customer variant
+                new PartRow("903-W2713H", "lamp", null, "PCS", "903", null, 2, true, false, true),
+                new PartRow("CHA422-903-W2713H", "variant", null, "PCS", "903", null, 2, true, false, false),
+                new PartRow("603-P00105", "kit", null, "PCS", null, null, 2, true, false, true),
+                new PartRow("601-10931H", "PCBA", null, "PCS", "601", null, 3, true, false, false)));
         PriceVerificationService s = service(reader);
 
         QuotationException e = assertThrows(QuotationException.class, () -> s.search(" H ", null));
@@ -74,6 +80,11 @@ class PriceVerificationServiceTest {
         List<Part> parts = s.search(" H58 ", "whatever");
         assertEquals(List.of("FINISHED", "SEMI"), parts.stream().map(Part::kind).toList());
         assertEquals("SEMI", PriceVerificationService.normalizeKind("semi"));
+
+        assertEquals(List.of("FINISHED", "FINISHED", "SEMI", "SEMI"),
+                s.search("W2713", null).stream().map(Part::kind).toList(), "class 9xx finished, 6xx semi");
+        assertEquals(List.of("903-W2713H", "CHA422-903-W2713H"),
+                s.search("W2713", "FINISHED").stream().map(Part::code).toList());
     }
 
     @Test

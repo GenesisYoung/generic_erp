@@ -114,6 +114,12 @@ erp:
       # these are sample orders and are listed only to holders of data.purchaseOrder.sample
       # (purchasers, decided 2026-12-01); comma separated, ignoring case.
       sample-po-prefixes: ${ERP_TRACKING_SAMPLE_PO_PREFIXES:YP}
+    price-verification:
+      # 采购价格核查: part classes (PRODUCT.CLAS, else part code) of finished goods (成品) and
+      # semi-finished goods (半成品). 903-... = finished lamp; 601 PCBA, 602 module, 603 kit,
+      # 604 accessory pack = semi-finished (seen in order BOM 903-W2713H, 2026-12-08).
+      finished-prefixes: ${ERP_PRICE_VERIFICATION_FINISHED_CLASSES:9}
+      semi-prefixes: ${ERP_PRICE_VERIFICATION_SEMI_CLASSES:6}
     quotation:
       # 报价方案: a BOM line counts as packaging when its material class (PRODUCT.CLAS) starts with one
       # of these (3xx = packaging in PRODCLAS, checked 2026-11-24), unless it comes from a packaging BOM.
@@ -587,9 +593,12 @@ erp:
       # Standard BOM tables (schema dump 2026-11): PRODBOM = product BOM, one row per parent ->
       # sub-part (MPROD -> SUBPROD, QTY = usage per ONE parent like ORDBOM2, VIRTUAL, SERIAL);
       # PKPRODBOM = standard packaging BOM, same columns (83 rows). A part is listed when it is
-      # the parent (MPROD) of at least one row. Semi-finished (半成品) = also a SUBPROD of
-      # another PRODBOM row; finished (成品) = never a SUBPROD. Not yet checked on real data:
-      # run Implementation Doc/Price Verification/legacy_part_bom_check.sql.
+      # the parent (MPROD) of at least one row. Finished / semi-finished is decided by class in
+      # the application (erp.purchase.price-verification.*-prefixes: 9xx finished, 6xx semi),
+      # not by used_as_component: 903-W2713H is a sub-part of the customer variant
+      # CHA422-903-W2713H. CHECKED 2026-12-08 on order 903-W2713H: MPROD/SUBPROD are PRODUCT
+      # codes, QTY is the usage per ONE parent (6 screws per kit, 72 LEDs per board, 0.001 glue),
+      # virtual kits (603-..., VIRTUAL = 1) have their parts under them.
       # Blank either query to switch the price verification page off.
       part-search-limit: 50
       part-query: |
