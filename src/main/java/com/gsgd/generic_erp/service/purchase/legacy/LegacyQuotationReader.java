@@ -35,6 +35,42 @@ public interface LegacyQuotationReader {
         return "";
     }
 
+    /**
+     * True when the part search and the standard BOM query of price
+     * verification (采购价格核查) are configured.
+     */
+    default boolean partsSupported() {
+        return false;
+    }
+
+    /**
+     * Finished and semi-finished parts (成品 / 半成品: parts that have a
+     * standard BOM) whose code, name or spec contains {@code keyword}, at most
+     * {@code limit}. {@code kind}: ALL, FINISHED (not used inside another
+     * BOM) or SEMI (used inside another BOM).
+     */
+    default List<PartRow> parts(String keyword, String kind, int limit) {
+        return List.of();
+    }
+
+    /**
+     * The standard BOM of one part (no sales order needed), in the same shape
+     * as {@link #bomLines}: {@code lineId} and {@code productCode} are the
+     * part code and {@code orderQty} is 1, so the quantities are per ONE part.
+     */
+    default List<BomLineRow> partBomLines(String partCode) {
+        return List.of();
+    }
+
+    /**
+     * One part that has a standard BOM. {@code madeType}: PRODUCT.MADETYPE
+     * (0 bought, 2 made in-house, 3 outsourced processing). {@code usedAsComponent}:
+     * it is a sub-part of another BOM, so it is a semi-finished part.
+     */
+    record PartRow(String code, String name, String spec, String unit, String partClass, String className,
+            Integer madeType, boolean hasProductBom, boolean hasPackagingBom, boolean usedAsComponent) {
+    }
+
     /** Valid supplier prices of the given materials (any order). */
     List<PriceRow> prices(Collection<String> materialCodes);
 

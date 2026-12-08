@@ -482,6 +482,128 @@ erp:
                    OR COALESCE(l.ENDDATE, h.ENDDATE) >= CAST(GETDATE() AS date))
         ) x
         WHERE x.rn = 1
+      # 采购价格核查 (price verification, 2026-12-08): look up a finished or semi-finished part by
+      # its code without a sales order and check the purchase prices of its standard BOM.
+      # Standard BOM tables (schema dump 2026-11): PRODBOM = product BOM, one row per parent ->
+      # sub-part (MPROD -> SUBPROD, QTY = usage per ONE parent like ORDBOM2, VIRTUAL, SERIAL);
+      # PKPRODBOM = standard packaging BOM, same columns (83 rows). A part is listed when it is
+      # the parent (MPROD) of at least one row. Semi-finished (半成品) = also a SUBPROD of
+      # another PRODBOM row; finished (成品) = never a SUBPROD. Not yet checked on real data:
+      # run Implementation Doc/Price Verification/legacy_part_bom_check.sql.
+      # Blank either query to switch the price verification page off.
+      part-search-limit: 50
+      part-query: |
+        SELECT TOP (:limit)
+            RTRIM(p.CODE)                                         AS part_code,
+            RTRIM(p.CNAME)                                        AS part_name,
+            RTRIM(p.SPEC)                                         AS spec,
+            RTRIM(p.UNIT)                                         AS unit,
+            RTRIM(p.CLAS)                                         AS part_class,
+            RTRIM(c.NAME)                                         AS class_name,
+            p.MADETYPE                                            AS made_type,
+            CASE WHEN pb.n IS NULL THEN 0 ELSE 1 END              AS has_product_bom,
+            CASE WHEN kb.n IS NULL THEN 0 ELSE 1 END              AS has_packaging_bom,
+            CASE WHEN up.n IS NULL THEN 0 ELSE 1 END              AS used_as_component
+        FROM PRODUCT p WITH (NOLOCK)
+        LEFT JOIN PRODCLAS c WITH (NOLOCK) ON c.CODE = p.CLAS
+        OUTER APPLY (SELECT TOP 1 1 AS n FROM PRODBOM b WITH (NOLOCK) WHERE b.MPROD = p.CODE) pb
+        OUTER APPLY (SELECT TOP 1 1 AS n FROM PKPRODBOM k WITH (NOLOCK) WHERE k.MPROD = p.CODE) kb
+        OUTER APPLY (SELECT TOP 1 1 AS n FROM PRODBOM u WITH (NOLOCK) WHERE u.SUBPROD = p.CODE) up
+        WHERE (p.CODE LIKE :pattern ESCAPE '\' OR p.CNAME LIKE :pattern ESCAPE '\'
+               OR p.SPEC LIKE :pattern ESCAPE '\')
+          AND (pb.n IS NOT NULL OR kb.n IS NOT NULL)
+          AND (:kind = 'ALL'
+               OR (:kind = 'SEMI' AND up.n IS NOT NULL)
+               OR (:kind = 'FINISHED' AND up.n IS NULL))
+        ORDER BY CASE WHEN p.CODE = :keyword THEN 0
+                      WHEN p.CODE LIKE :prefix ESCAPE '\' THEN 1 ELSE 2 END,
+                 p.CODE
+      # The standard BOM of :partCode as a tree, in the shape of bom-line-query (same aliases, so
+      # the quotation calculator prices it the same way). Sub-parts that have their own PRODBOM
+      # rows are opened (recursive CTE, at most 12 levels, a part never repeats on its own path).
+      # bom_kind is empty for PRODBOM rows, so the material class decides (3xx = packaging), and
+      # PACKAGING for PKPRODBOM rows. line_key = path of ERIs, so a sub-part used under two
+      # parents is two lines. order_qty = 1: quantities are per ONE part.
+      # Prices: same last AUDITED purchase order line rule as bom-line-query.
+      part-bom-query: |
+        WITH tree AS (
+            SELECT CAST(NULL AS varchar(10)) AS bom_kind, 1 AS kind_order,
+                   CAST('P' + RTRIM(b.ERI) AS varchar(900)) AS line_key,
+                   CAST(NULL AS varchar(900)) AS parent_key,
+                   1 AS bom_level, b.SERIAL AS line_no, CAST(RTRIM(b.SUBPROD) AS varchar(40)) AS material_code,
+                   b.SPEC AS spec, b.QTY AS qty_per_unit, b.VIRTUAL AS virtual_flag,
+                   CAST(RIGHT('00000' + CAST(ISNULL(b.SERIAL, 0) AS varchar(5)), 5) AS varchar(900)) AS sort_path,
+                   CAST('|' + RTRIM(b.MPROD) + '|' + RTRIM(b.SUBPROD) + '|' AS varchar(4000)) AS seen
+            FROM PRODBOM b WITH (NOLOCK)
+            WHERE b.MPROD = :partCode
+            UNION ALL
+            SELECT CAST('PACKAGING' AS varchar(10)), 2,
+                   CAST('K' + RTRIM(k.ERI) AS varchar(900)),
+                   CAST(NULL AS varchar(900)),
+                   1, k.SERIAL, CAST(RTRIM(k.SUBPROD) AS varchar(40)),
+                   k.SPEC, k.QTY, k.VIRTUAL,
+                   CAST(RIGHT('00000' + CAST(ISNULL(k.SERIAL, 0) AS varchar(5)), 5) AS varchar(900)),
+                   CAST('|' + RTRIM(k.MPROD) + '|' + RTRIM(k.SUBPROD) + '|' AS varchar(4000))
+            FROM PKPRODBOM k WITH (NOLOCK)
+            WHERE k.MPROD = :partCode
+            UNION ALL
+            SELECT t.bom_kind, t.kind_order,
+                   CAST(t.line_key + '/' + RTRIM(c.ERI) AS varchar(900)),
+                   CAST(t.line_key AS varchar(900)),
+                   t.bom_level + 1, c.SERIAL, CAST(RTRIM(c.SUBPROD) AS varchar(40)),
+                   c.SPEC, c.QTY, c.VIRTUAL,
+                   CAST(t.sort_path + '.' + RIGHT('00000' + CAST(ISNULL(c.SERIAL, 0) AS varchar(5)), 5)
+                        AS varchar(900)),
+                   CAST(t.seen + RTRIM(c.SUBPROD) + '|' AS varchar(4000))
+            FROM tree t
+            JOIN PRODBOM c WITH (NOLOCK) ON c.MPROD = t.material_code
+            WHERE t.bom_level < 12
+              AND CHARINDEX('|' + RTRIM(c.SUBPROD) + '|', t.seen) = 0
+        )
+        SELECT
+            t.bom_kind                                            AS bom_kind,
+            CASE WHEN t.kind_order = 2 THEN 'PKPRODBOM' ELSE 'PRODBOM' END AS bom_code,
+            CAST(:partCode AS varchar(40))                        AS line_id,
+            CAST(:partCode AS varchar(40))                        AS product_code,
+            1                                                     AS order_qty,
+            t.line_no                                             AS line_no,
+            t.bom_level                                           AS bom_level,
+            t.material_code                                       AS material_code,
+            RTRIM(pr.CNAME)                                       AS material_name,
+            COALESCE(NULLIF(RTRIM(t.spec), ''), RTRIM(pr.SPEC))   AS spec,
+            RTRIM(pr.UNIT)                                        AS unit,
+            RTRIM(pr.CLAS)                                        AS material_class,
+            t.qty_per_unit                                        AS qty_per_unit,
+            CASE WHEN t.virtual_flag = 1 OR ch.n IS NOT NULL THEN 0 ELSE 1 END AS leaf,
+            lp.price                                              AS base_price,
+            lp.supplier_code                                      AS last_supplier_code,
+            RTRIM(ls.CNAME)                                       AS last_supplier_name,
+            lp.purchase_date                                      AS last_purchase_date,
+            lp.po_no                                              AS last_po_no,
+            lp.tax_rate                                           AS last_tax_rate,
+            lp.currency                                           AS last_currency,
+            CASE WHEN pr.MADETYPE = 3 AND ch.n IS NOT NULL THEN 1 ELSE 0 END AS processing,
+            t.line_key                                            AS line_key,
+            t.parent_key                                          AS parent_key
+        FROM tree t
+        LEFT JOIN PRODUCT pr WITH (NOLOCK) ON pr.CODE = t.material_code
+        OUTER APPLY (SELECT TOP 1 1 AS n FROM PRODBOM x WITH (NOLOCK) WHERE x.MPROD = t.material_code) ch
+        OUTER APPLY (
+            SELECT TOP 1 COALESCE(NULLIF(o.PRICETAX, 0), o.PRICE) AS price,
+                   COALESCE(NULLIF(RTRIM(o.SUPP), ''), RTRIM(oh.SUPP)) AS supplier_code,
+                   oh.SDATE AS purchase_date, RTRIM(oh.CODE) AS po_no,
+                   CASE WHEN o.PRICETAX > o.PRICE THEN ROUND((o.PRICETAX / o.PRICE - 1) * 100, 0)
+                        ELSE 0 END AS tax_rate,
+                   COALESCE(NULLIF(RTRIM(o.CURR), ''), RTRIM(oh.CURR)) AS currency
+            FROM ORDSPHS2 o WITH (NOLOCK)
+            JOIN ORDSPHS1 oh WITH (NOLOCK) ON oh.ERI = o.MASTERI
+            WHERE o.PROD = t.material_code AND COALESCE(NULLIF(o.PRICETAX, 0), o.PRICE) > 0
+              AND ISNULL(oh.SCRUTINY, '') <> ''
+            ORDER BY oh.SDATE DESC, oh.INDATETIME DESC, oh.CODE DESC, o.SERIAL DESC
+        ) lp
+        LEFT JOIN SUPPLIER ls WITH (NOLOCK) ON ls.CODE = lp.supplier_code
+        ORDER BY t.kind_order, t.sort_path
+        OPTION (MAXRECURSION 20)
     customer-order:
       # New customer orders (ORDCORD1) -> PMC notification + 待评审客户订单 page.
       # Source and assumptions: Implementation Doc/Customer Order Sync/legacy_customer_order_query.sql

@@ -36,9 +36,20 @@ public class JdbcLegacyQuotationReader implements LegacyQuotationReader {
     private final String orderQuery;
     private final String bomLineQuery;
     private final String priceQuery;
+    private final String partQuery;
+    private final String partBomQuery;
 
     public JdbcLegacyQuotationReader(JdbcTemplate jdbcTemplate, String orderQuery, String bomLineQuery,
             String priceQuery) {
+        this(jdbcTemplate, orderQuery, bomLineQuery, priceQuery, null, null);
+    }
+
+    /**
+     * @param partQuery    part search of price verification (may be blank: off)
+     * @param partBomQuery standard BOM of one part (may be blank: off)
+     */
+    public JdbcLegacyQuotationReader(JdbcTemplate jdbcTemplate, String orderQuery, String bomLineQuery,
+            String priceQuery, String partQuery, String partBomQuery) {
         this.jdbc = new NamedParameterJdbcTemplate(jdbcTemplate);
         JdbcTemplate all = new JdbcTemplate(jdbcTemplate.getDataSource());
         all.setQueryTimeout(jdbcTemplate.getQueryTimeout());
@@ -47,6 +58,8 @@ public class JdbcLegacyQuotationReader implements LegacyQuotationReader {
         this.orderQuery = check(orderQuery, "erp.legacy.quotation.order-query");
         this.bomLineQuery = check(bomLineQuery, "erp.legacy.quotation.bom-line-query");
         this.priceQuery = check(priceQuery, "erp.legacy.quotation.price-query");
+        this.partQuery = check(partQuery, "erp.legacy.quotation.part-query");
+        this.partBomQuery = check(partBomQuery, "erp.legacy.quotation.part-bom-query");
     }
 
     private static String check(String q, String property) {
@@ -56,6 +69,39 @@ public class JdbcLegacyQuotationReader implements LegacyQuotationReader {
     @Override
     public boolean supported() {
         return orderQuery != null && bomLineQuery != null && priceQuery != null;
+    }
+
+    @Override
+    public boolean partsSupported() {
+        return partQuery != null && partBomQuery != null && priceQuery != null;
+    }
+
+    @Override
+    public List<PartRow> parts(String keyword, String kind, int limit) {
+        if (partQuery == null) {
+            return List.of();
+        }
+        String kw = keyword == null ? "" : keyword.strip();
+        Map<String, Object> params = Map.of("keyword", kw, "pattern", "%" + escapeLike(kw) + "%", "prefix",
+                escapeLike(kw) + "%", "kind", kind == null ? "ALL" : kind, "limit", Math.max(1, limit));
+        return unlimited.query(partQuery, params, (rs, i) -> new PartRow(str(rs, "part_code"),
+                str(rs, "part_name"), blankToNull(str(rs, "spec")), blankToNull(str(rs, "unit")),
+                blankToNull(str(rs, "part_class")), blankToNull(str(rs, "class_name")), integer(rs, "made_type"),
+                rs.getInt("has_product_bom") != 0, rs.getInt("has_packaging_bom") != 0,
+                rs.getInt("used_as_component") != 0));
+    }
+
+    /** LIKE pattern text with \ as the escape character (the queries say ESCAPE '\'). */
+    static String escapeLike(String s) {
+        return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_").replace("[", "\\[");
+    }
+
+    @Override
+    public List<BomLineRow> partBomLines(String partCode) {
+        if (partBomQuery == null || partCode == null || partCode.isBlank()) {
+            return List.of();
+        }
+        return unlimited.query(partBomQuery, Map.of("partCode", partCode.strip()), BOM_ROW);
     }
 
     @Override
@@ -78,14 +124,17 @@ public class JdbcLegacyQuotationReader implements LegacyQuotationReader {
         if (bomLineQuery == null || lineIds == null || lineIds.isEmpty()) {
             return List.of();
         }
-        return unlimited.query(bomLineQuery, bomParams(orderNo, lineIds), (rs, i) -> new BomLineRow(
-                blankToNull(str(rs, "bom_kind")), str(rs, "bom_code"), str(rs, "line_id"), str(rs, "product_code"),
-                num(rs, "order_qty"), integer(rs, "line_no"), integer(rs, "bom_level"), str(rs, "material_code"),
-                str(rs, "material_name"), str(rs, "spec"), str(rs, "unit"), str(rs, "material_class"),
-                num(rs, "qty_per_unit"), rs.getInt("leaf") != 0, num(rs, "base_price"),
-                blankToNull(str(rs, "line_key")), blankToNull(str(rs, "parent_key")), lastPurchase(rs),
-                hasColumn(rs, "processing") && rs.getInt("processing") != 0));
+        return unlimited.query(bomLineQuery, bomParams(orderNo, lineIds), BOM_ROW);
     }
+
+    /** One BOM line; the order BOM query and the standard BOM query use the same column names. */
+    private static final org.springframework.jdbc.core.RowMapper<BomLineRow> BOM_ROW = (rs, i) -> new BomLineRow(
+            blankToNull(str(rs, "bom_kind")), str(rs, "bom_code"), str(rs, "line_id"), str(rs, "product_code"),
+            num(rs, "order_qty"), integer(rs, "line_no"), integer(rs, "bom_level"), str(rs, "material_code"),
+            str(rs, "material_name"), str(rs, "spec"), str(rs, "unit"), str(rs, "material_class"),
+            num(rs, "qty_per_unit"), rs.getInt("leaf") != 0, num(rs, "base_price"),
+            blankToNull(str(rs, "line_key")), blankToNull(str(rs, "parent_key")), lastPurchase(rs),
+            hasColumn(rs, "processing") && rs.getInt("processing") != 0);
 
     private static Map<String, Object> bomParams(String orderNo, Collection<String> lineIds) {
         return Map.of("orderNo", orderNo == null ? "" : orderNo, "lineIds", List.copyOf(new LinkedHashSet<>(lineIds)));
