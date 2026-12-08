@@ -205,6 +205,14 @@ public class LegacyErpProperties {
          */
         private String partBomQuery;
 
+        /**
+         * Packaging BOM of order lines without one of their own ({@code :lineIds},
+         * {@code :orderNo}): the newest other order's ORDBOM3 for the same product,
+         * else PKPRODBOM. Same aliases as {@link #bomLineQuery} plus fallback_from.
+         * Blank = off (such lines then have no packaging).
+         */
+        private String packagingFallbackQuery;
+
         /** Most parts one search returns. */
         private int partSearchLimit = 50;
 

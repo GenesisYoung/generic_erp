@@ -95,6 +95,13 @@ public final class QuotationExcelExporter {
                 plan.currency() == null ? "" : plan.currency(), st);
         r = pair(sh, r, I18n.t(locale, "quotation.excel.generatedAt"),
                 plan.generatedAt() == null ? "" : plan.generatedAt().format(DATE_TIME), st);
+        if (plan.missingPriceCount() > 0) {
+            // Lines without any price count as 0: say so where nobody can miss it.
+            Row inc = sh.createRow(r++);
+            text(inc, 0, I18n.t(locale, "quotation.excel.incomplete", String.valueOf(plan.missingPriceCount())),
+                    st.alert);
+            sh.addMergedRegion(new CellRangeAddress(inc.getRowNum(), inc.getRowNum(), 0, 8));
+        }
         r++;
 
         r = section(sh, r, I18n.t(locale, "quotation.excel.orderLines"), st);
@@ -154,9 +161,9 @@ public final class QuotationExcelExporter {
             Row pr = sh.createRow(r++);
             text(pr, 0, I18n.t(locale, u.marginOverridden() ? "quotation.excel.profitManual" : "quotation.excel.profit",
                     u.marginTierMin() == null ? "" : u.marginTierMin().toPlainString()), st.cell);
-            text(pr, 1, I18n.t(locale, "quotation.base.COST"), st.cell);
+            text(pr, 1, I18n.t(locale, "quotation.base.MATERIAL"), st.cell);
             pct(pr, 2, u.marginRate(), st);
-            num(pr, 3, u.costBeforeProfit(), st.price);
+            num(pr, 3, u.bomUnitCost(), st.price);
             num(pr, 4, u.profit(), st.price);
             for (FeeAmount f : afterProfit) {
                 r = feeRow(sh, r, f, locale, st);
@@ -229,17 +236,22 @@ public final class QuotationExcelExporter {
             } else {
                 text(row, 3, "", st.cell);
             }
-            text(row, 4, i.materialCode(), st.cell);
+            boolean noPrice = i.unitPrice() == null;
+            text(row, 4, i.materialCode(), noPrice ? st.missing : st.cell);
             boolean processing = QuotationViews.ITEM_PROCESSING.equals(i.itemType());
             text(row, 5, processing ? join(i.materialName(), I18n.t(locale, "quotation.excel.processingFee"))
-                    : i.materialName(), st.cell);
+                    : i.materialName(), noPrice ? st.missing : st.cell);
             text(row, 6, i.spec(), st.cell);
             text(row, 7, i.unit(), st.cell);
             num(row, 8, i.qtyPerUnit(), st.qty);
             num(row, 9, i.orderQty(), st.qty);
             formula(row, 10, "I" + excelRow + "*J" + excelRow, i.totalQty(), st.qty);
             text(row, 11, join(i.selectedSupplierCode(), i.selectedSupplierName()), st.cell);
-            num(row, 12, i.unitPrice(), st.price);
+            if (noPrice) {
+                text(row, 12, I18n.t(locale, "quotation.excel.noPrice"), st.missing);
+            } else {
+                num(row, 12, i.unitPrice(), st.price);
+            }
             formula(row, 13, "M" + excelRow + "*I" + excelRow, i.unitTotalPrice(), st.price);
             formula(row, 14, "K" + excelRow + "*M" + excelRow, i.amount(), st.money);
             num(row, 15, i.cheapestPrice(), st.price);
@@ -347,7 +359,11 @@ public final class QuotationExcelExporter {
         Row row = sh.createRow(r++);
         text(row, 0, I18n.t(locale, "quotation.fee." + f.code()), st.cell);
         text(row, 1, I18n.t(locale, "quotation.base." + f.base()), st.cell);
-        pct(row, 2, f.ratePercent(), st);
+        if ("FIXED".equals(f.base())) {
+            num(row, 2, f.ratePercent(), st.price);
+        } else {
+            pct(row, 2, f.ratePercent(), st);
+        }
         num(row, 3, f.baseAmount(), st.price);
         num(row, 4, f.amount(), st.price);
         return r;
@@ -430,6 +446,8 @@ public final class QuotationExcelExporter {
         final CellStyle plain;
         final CellStyle bold;
         final CellStyle warn;
+        final CellStyle missing;
+        final CellStyle alert;
         final CellStyle qty;
         final CellStyle price;
         final CellStyle priceBold;
@@ -461,6 +479,16 @@ public final class QuotationExcelExporter {
             cell = bordered(wb);
             warn = bordered(wb);
             warn.setFont(redFont);
+            missing = bordered(wb);
+            missing.setFont(redFont);
+            missing.setFillForegroundColor(IndexedColors.ROSE.getIndex());
+            missing.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+            Font alertFont = wb.createFont();
+            alertFont.setBold(true);
+            alertFont.setColor(IndexedColors.RED.getIndex());
+            alertFont.setFontHeightInPoints((short) 12);
+            alert = wb.createCellStyle();
+            alert.setFont(alertFont);
             qty = numeric(wb, "#,##0.####");
             price = numeric(wb, "#,##0.0000##");
             priceBold = numeric(wb, "#,##0.0000##");

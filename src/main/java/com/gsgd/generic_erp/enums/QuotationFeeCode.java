@@ -4,17 +4,20 @@ import java.math.BigDecimal;
 
 /**
  * The additional fees of a quotation (报价附加费用) with their default rate
- * (percent) and base, as given by the purchasing department on 2026-11-25.
- * The rates are edited on the quotation settings page.
+ * and base. Since 2026-12-08 the defaults follow the purchasing department's
+ * manual quotation sheet (e.g. order 26177): every percentage is taken of the
+ * material cost, and assembly (装配费) is a fixed amount per unit. The rates
+ * are edited on the quotation settings page.
  */
 public enum QuotationFeeCode {
-    SHIPPING("0.5", QuotationFeeBase.MATERIAL),
-    LOADING("2.5", QuotationFeeBase.MATERIAL),
+    SHIPPING("0.4", QuotationFeeBase.MATERIAL),
+    /** 装配费: a fixed amount per finished product (replaces the 2.5% 装卸费 LOADING). */
+    ASSEMBLY("2.2", QuotationFeeBase.FIXED),
     MANAGEMENT("15", QuotationFeeBase.MATERIAL),
     MATERIAL_LOSS("1", QuotationFeeBase.MATERIAL),
     DEVELOPMENT("2", QuotationFeeBase.MATERIAL),
-    /** 0 since 2026-11-26: material prices include VAT, so a tax on top would count it twice. */
-    TAX("0", QuotationFeeBase.PRICE);
+    /** 6% of the material cost, as on the manual sheet (was 0 from 2026-11-26 to 2026-12-08). */
+    TAX("6", QuotationFeeBase.MATERIAL);
 
     private final BigDecimal defaultRate;
     private final QuotationFeeBase defaultBase;
@@ -24,6 +27,7 @@ public enum QuotationFeeCode {
         this.defaultBase = defaultBase;
     }
 
+    /** Percent, or for a FIXED fee the amount per finished product. */
     public BigDecimal defaultRate() {
         return defaultRate;
     }

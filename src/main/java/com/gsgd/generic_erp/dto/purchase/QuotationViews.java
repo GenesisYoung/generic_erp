@@ -23,12 +23,20 @@ public final class QuotationViews {
             BigDecimal priceCheckHigh) {
     }
 
-    /** One additional fee: code (QuotationFeeCode), base (QuotationFeeBase), rate. */
+    /**
+     * One additional fee: code (QuotationFeeCode), base (QuotationFeeBase), rate.
+     * For base FIXED, {@code ratePercent} is an amount per finished product.
+     */
     public record Fee(String code, String base, BigDecimal ratePercent, boolean enabled) {
     }
 
-    /** Margin used when the cost before profit is at least {@code minAmount}. */
-    public record MarginTier(BigDecimal minAmount, BigDecimal ratePercent) {
+    /**
+     * Profit margin used when the order line quantity (pieces of one product)
+     * is at least {@code minQty}, as on the manual sheet: 3,000 pieces or more
+     * 10% (销售底价), fewer 15% (MOQ 1,000). The profit is a percentage of the
+     * BOM cost per unit.
+     */
+    public record MarginTier(BigDecimal minQty, BigDecimal ratePercent) {
     }
 
     /**
@@ -64,8 +72,9 @@ public final class QuotationViews {
      * The calculation for ONE finished product of an order line: every base
      * amount is per unit. bomUnitCost = productUnitCost + packagingUnitCost
      * (sums of the unit total prices); costBeforeProfit = bomUnitCost +
-     * MATERIAL and COST fees; the margin tier is chosen by costBeforeProfit
-     * per unit; unitPrice = costBeforeProfit + profit + PRICE fees;
+     * MATERIAL, FIXED and COST fees; profit = bomUnitCost x margin, the tier
+     * chosen by the order line quantity ({@code marginTierMin} = the tier's
+     * minimum quantity); unitPrice = costBeforeProfit + profit + PRICE fees;
      * totalPrice = unitPrice x qty.
      */
     public record UnitCalc(String lineId, String productCode, String productName, BigDecimal qty,
@@ -114,9 +123,11 @@ public final class QuotationViews {
      * line uses (LAST_PURCHASE / STRATEGY / MANUAL, null without a price);
      * {@code lastPurchaseDate} is set when it is LAST_PURCHASE.
      * {@code cheapestPrice} is the cheapest strategy price. {@code priceCheck}:
-     * OK, HIGH, LOW (selected price outside the band around {@code basePrice},
-     * the last purchase price), NO_BASE (no earlier purchase) or NO_PRICE (no
-     * price at all). {@code itemType}: MATERIAL (a bought part) or PROCESSING
+     * OK, HIGH, LOW (selected price outside the band around a SECOND price:
+     * the cheapest strategy price when the line uses the last purchase price,
+     * otherwise {@code basePrice}, the last purchase price), NO_BASE (no second
+     * price to compare with) or NO_PRICE (no price at all: the line counts as
+     * 0 and the quotation is incomplete). {@code itemType}: MATERIAL (a bought part) or PROCESSING
      * (a part made for us by an outsourced processor from our materials: its
      * sub-parts are priced as materials and this line adds the processing
      * fee). {@code unitTotalPrice} = unitPrice x qtyPerUnit: its cost in ONE

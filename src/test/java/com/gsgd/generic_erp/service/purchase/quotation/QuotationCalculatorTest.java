@@ -27,26 +27,30 @@ import com.gsgd.generic_erp.service.purchase.legacy.LegacyQuotationReader.LastPu
 import com.gsgd.generic_erp.service.purchase.legacy.LegacyQuotationReader.PriceRow;
 
 /**
- * Worked example (order qty 100):
- * product A 2/unit x 1.50 = 300, B 1/unit x 2.00 = 200 -> product 500;
- * packaging C (class 302) 1/unit x 0.50 = 50 -> material cost 550;
- * fees 0.5 + 2.5 + 15 + 1 + 2 = 21% of 550 = 115.50 -> cost 665.50;
- * below 3,000 -> 15% profit = 99.83; tax 6% of 765.33 = 45.92; total 811.25.
+ * Worked example (order qty 100), rates of the manual quotation sheet:
+ * product A 2/unit x 1.50 = 3.00, B 1/unit x 2.00 = 2.00, packaging C
+ * (class 302) 1/unit x 0.50 = 0.50 -> BOM cost 5.50 per unit;
+ * freight 0.4% 0.022 + assembly 2.20 + management 15% 0.825 + loss 1% 0.055
+ * + development 2% 0.11 + tax 6% 0.33 -> cost before profit 9.042;
+ * 100 pieces < 3,000 -> profit 15% of 5.50 = 0.825; unit price 9.867.
  */
 class QuotationCalculatorTest {
 
     @Test
-    void taxFeeDefaultsToZeroBecausePricesIncludeTax() {
-        assertEquals(0, BigDecimal.ZERO.compareTo(QuotationFeeCode.TAX.defaultRate()));
+    void defaultFeesFollowTheManualSheet() {
+        assertEquals(0, bd("6").compareTo(QuotationFeeCode.TAX.defaultRate()));
+        assertEquals("MATERIAL", QuotationFeeCode.TAX.defaultBase().name());
+        assertEquals(0, bd("2.2").compareTo(QuotationFeeCode.ASSEMBLY.defaultRate()));
+        assertEquals("FIXED", QuotationFeeCode.ASSEMBLY.defaultBase().name());
+        assertEquals(0, bd("0.4").compareTo(QuotationFeeCode.SHIPPING.defaultRate()));
     }
 
     static final Locale EN = Locale.US;
 
-    /** The purchasing department's original rates (tax 6%), so the worked examples keep a PRICE fee. */
+    /** The default rates (those of the manual quotation sheet). */
     static Settings defaults() {
         List<Fee> fees = java.util.Arrays.stream(QuotationFeeCode.values())
-                .map(c -> new Fee(c.name(), c.defaultBase().name(),
-                        c == QuotationFeeCode.TAX ? new BigDecimal("6") : c.defaultRate(), true)).toList();
+                .map(c -> new Fee(c.name(), c.defaultBase().name(), c.defaultRate(), true)).toList();
         return new Settings(fees, QuotationSettingsService.DEFAULT_TIERS, new BigDecimal("0.8"),
                 new BigDecimal("1.2"));
     }
@@ -84,7 +88,7 @@ class QuotationCalculatorTest {
     }
 
     @Test
-    void workedExampleBelowThreeThousandUsesFifteenPercent() {
+    void workedExampleBelowThreeThousandPiecesUsesFifteenPercent() {
         Plan p = calc("100", Map.of(), defaults(), null);
 
         assertEquals(2, p.productItems().size(), "the kit with sub-lines is not priced");
@@ -102,43 +106,77 @@ class QuotationCalculatorTest {
         assertEquals(bd("500.00"), p.productMaterialCost());
         assertEquals(bd("50.00"), p.packagingMaterialCost());
         assertEquals(bd("550.00"), p.materialCost());
+        var u = p.units().get(0);
+        assertEquals(bd("5.5000"), u.bomUnitCost());
+        FeeAmount assembly = u.fees().stream().filter(f -> f.code().equals("ASSEMBLY")).findFirst().orElseThrow();
+        assertEquals(bd("2.2000"), assembly.amount(), "a fixed amount per unit, not a percentage");
+        FeeAmount tax = u.fees().stream().filter(f -> f.code().equals("TAX")).findFirst().orElseThrow();
+        assertEquals(bd("5.5000"), tax.baseAmount(), "tax is 6% of the material cost");
+        assertEquals(bd("0.3300"), tax.amount());
+        assertEquals(bd("9.0420"), u.costBeforeProfit());
+        assertEquals(0, bd("15").compareTo(u.marginRate()));
+        assertEquals(bd("0.8250"), u.profit(), "profit is 15% of the BOM cost, not of cost plus fees");
+        assertEquals(bd("9.8670"), u.unitPrice());
+
         FeeAmount mgmt = p.fees().stream().filter(f -> f.code().equals("MANAGEMENT")).findFirst().orElseThrow();
         assertEquals(bd("82.50"), mgmt.amount());
-        assertEquals(bd("665.50"), p.costBeforeProfit());
-        assertEquals(0, bd("15").compareTo(p.marginRate()));
-        assertEquals(bd("99.83"), p.profit());
-        FeeAmount tax = p.fees().get(p.fees().size() - 1);
-        assertEquals("TAX", tax.code());
-        assertEquals(bd("765.33"), tax.baseAmount());
-        assertEquals(bd("45.92"), tax.amount());
-        assertEquals(bd("811.25"), p.totalPrice());
-        assertEquals(bd("8.1125"), p.unitPrice());
+        assertEquals(bd("904.20"), p.costBeforeProfit());
+        assertEquals(bd("82.50"), p.profit());
+        assertEquals(bd("986.70"), p.totalPrice());
+        assertEquals(bd("9.8670"), p.unitPrice());
         assertEquals("RMB", p.currency());
         assertEquals(1, p.priceWarningCount());
         assertEquals(0, p.missingPriceCount());
     }
 
     @Test
-    void tierIsChosenByTheCostPerUnitNotByTheOrderTotal() {
-        // 1000 products: 6,655 before profit for the order, but 6.655 per unit -> lowest tier (15%).
-        Plan p = calc("1000", Map.of(), defaults(), null);
-        assertEquals(bd("6655.00"), p.costBeforeProfit());
-        assertEquals(0, bd("15").compareTo(p.marginRate()));
-        assertEquals(1, p.units().size());
-        var u = p.units().get(0);
-        assertEquals(bd("5.5000"), u.bomUnitCost(), "BOM cost of one product: 2 x 1.50 + 2.00 + 0.50");
-        assertEquals(bd("6.6550"), u.costBeforeProfit());
-        assertEquals(bd("5.5000"), u.fees().get(0).baseAmount(), "fee base = BOM cost per unit");
-        assertEquals(0, u.unitPrice().multiply(bd("1000")).compareTo(u.totalPrice()));
-        assertEquals(u.totalPrice(), p.totalPrice());
+    void tierIsChosenByTheOrderLineQuantity() {
+        Plan small = calc("2999", Map.of(), defaults(), null);
+        assertEquals(0, bd("15").compareTo(small.units().get(0).marginRate()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(small.units().get(0).marginTierMin()));
 
-        // A product whose cost before profit reaches 3,000 PER UNIT gets 10%.
-        List<BomLineRow> dear = List.of(bom(null, "D", "202", "1", true, null));
-        Plan big = calcRows(dear, List.of(price("D", "S1", "2500")), Map.of());
-        var bu = big.units().get(0);
-        assertEquals(0, bd("3025.0000").compareTo(bu.costBeforeProfit()), "2500 + 21% fees");
-        assertEquals(0, bd("10").compareTo(bu.marginRate()));
-        assertEquals(0, bd("3000").compareTo(bu.marginTierMin()));
+        Plan big = calc("3000", Map.of(), defaults(), null);
+        var u = big.units().get(0);
+        assertEquals(0, bd("10").compareTo(u.marginRate()), "3,000 pieces or more -> 10% (销售底价)");
+        assertEquals(0, bd("3000").compareTo(u.marginTierMin()));
+        assertEquals(bd("0.5500"), u.profit());
+        assertEquals(0, u.unitPrice().multiply(bd("3000")).compareTo(u.totalPrice()));
+    }
+
+    @Test
+    void manualSheetOfOrder26177IsReproduced() {
+        // FL43-50W-CCT 黑砂 on the manual sheet: material 21.27515, 底价 (10%) 30.7938, MOQ (15%) 31.8576.
+        // The sheet takes freight, management, loss, development and tax off the material cost and adds
+        // assembly 2.2 per piece, exactly like the default settings.
+        List<BomLineRow> rows = List.of(bom(null, "M", "202", "1", true, null));
+        List<PriceRow> prices = List.of(price("M", "S1", "21.27515"));
+        OrderSummary order = new OrderSummary("26177", null, null, null, null, null, null, 1, bd("1000"), true,
+                false, "PRODUCT_ONLY", 0, 0);
+        for (String[] c : new String[][] { { "1000", "31.8576" }, { "3000", "30.7938" } }) {
+            List<OrderLine> lines = List.of(new OrderLine("L1", "P-1", "Lamp", null, bd(c[0]), "PCS", "B", null));
+            Plan p = QuotationCalculator.calculate(new QuotationCalculator.Input(order, lines, rows, prices,
+                    defaults(), Map.of(), null, List.of("3"), LocalDateTime.of(2026, 12, 8, 9, 0), EN));
+            BigDecimal diff = bd(c[1]).subtract(p.units().get(0).unitPrice()).abs();
+            assertTrue(diff.compareTo(bd("0.0005")) <= 0, c[0] + " pieces: " + p.units().get(0).unitPrice());
+        }
+    }
+
+    @Test
+    void feesOnCostAndPriceBasesStillWork() {
+        Settings s = defaults();
+        List<Fee> fees = s.fees().stream().map(f -> switch (f.code()) {
+            case "TAX" -> new Fee("TAX", "PRICE", bd("6"), true);
+            case "MANAGEMENT" -> new Fee("MANAGEMENT", "COST", bd("10"), true);
+            default -> new Fee(f.code(), f.base(), f.ratePercent(), false);
+        }).toList();
+        Plan p = calc("100", Map.of(), new Settings(fees, s.marginTiers(), s.priceCheckLow(), s.priceCheckHigh()),
+                null);
+        var u = p.units().get(0);
+        assertEquals(bd("6.0500"), u.costBeforeProfit(), "5.50 + 10% of 5.50");
+        assertEquals(bd("0.8250"), u.profit());
+        FeeAmount tax = u.fees().get(u.fees().size() - 1);
+        assertEquals(bd("6.8750"), tax.baseAmount(), "cost before profit + profit");
+        assertEquals(bd("7.2875"), u.unitPrice());
     }
 
     @Test
@@ -362,15 +400,16 @@ class QuotationCalculatorTest {
                 lines, List.of(a, b), List.of(price("A", "S1", "3"), price("B", "S1", "2")), defaults(), Map.of(),
                 null, List.of("3"), LocalDateTime.of(2026, 11, 26, 9, 0), EN));
 
-        // material 300 + 100 = 400; every fee, profit and tax is a percentage, so L1 gets 3/4 of the total.
+        // Each line is priced per unit (assembly is a fixed amount per piece, so shares are not proportional).
         OrderLine l1 = p.lines().get(0);
         OrderLine l2 = p.lines().get(1);
         assertEquals(bd("300.00"), l1.materialCost());
-        assertEquals(p.totalPrice().multiply(bd("0.75")).setScale(2, java.math.RoundingMode.HALF_UP),
+        assertEquals(p.units().get(0).unitPrice(), l1.unitPrice());
+        assertEquals(l1.unitPrice().multiply(bd("100")).setScale(2, java.math.RoundingMode.HALF_UP),
                 l1.totalPrice());
-        assertEquals(p.totalPrice().multiply(bd("0.75")).divide(bd("100"), 4, java.math.RoundingMode.HALF_UP),
-                l1.unitPrice());
-        assertEquals(p.totalPrice().divide(bd("4"), 2, java.math.RoundingMode.HALF_UP), l2.totalPrice());
+        assertEquals(l2.unitPrice().multiply(bd("50")).setScale(2, java.math.RoundingMode.HALF_UP),
+                l2.totalPrice());
+        assertEquals(p.totalPrice(), l1.totalPrice().add(l2.totalPrice()));
         assertNull(p.lines().get(2).totalPrice(), "no priced material");
         assertNull(p.lines().get(2).unitPrice());
     }

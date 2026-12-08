@@ -53,13 +53,18 @@ import com.gsgd.generic_erp.service.purchase.legacy.LegacyQuotationReader.PriceR
  * <li>Unit total price of a line = unit price x usage per finished product;
  * their sum per order line is the BOM cost of one finished product.</li>
  * <li>Everything below is calculated per finished product of each order line,
- * the base amounts being per unit: MATERIAL fees are a percentage of the BOM
- * cost per unit, COST fees of that plus MATERIAL fees; their sum is the cost
- * before profit per unit.</li>
- * <li>Profit margin: the tier with the highest minimum the cost before profit
- * PER UNIT reaches (below every minimum: the lowest tier), unless
- * overridden.</li>
- * <li>PRICE fees (tax) are a percentage of cost before profit plus profit.
+ * the base amounts being per unit, as on the purchasing department's manual
+ * quotation sheet: MATERIAL fees (freight, management, loss, development,
+ * tax) are a percentage of the BOM cost per unit, FIXED fees (assembly) an
+ * amount per unit, COST fees a percentage of the BOM cost plus those; their
+ * sum is the cost before profit per unit.</li>
+ * <li>Profit = BOM cost per unit x the margin of the tier with the highest
+ * minimum QUANTITY the order line quantity reaches (below every minimum: the
+ * lowest tier), unless overridden.</li>
+ * <li>Price check: the price used is compared with a second price (the
+ * cheapest strategy price for a last purchase price, else the last purchase
+ * price).</li>
+ * <li>PRICE fees are a percentage of cost before profit plus profit.
  * Unit price = cost before profit + profit + PRICE fees; line total = unit
  * price x quantity; order total = sum of the line totals.</li>
  * </ol>
@@ -81,7 +86,15 @@ public final class QuotationCalculator {
     public record Input(OrderSummary order, List<OrderLine> lines, List<BomLineRow> bomLines,
             List<PriceRow> prices, Settings settings, Map<String, String> selections, BigDecimal marginOverride,
             List<String> packagingClassPrefixes, LocalDateTime now, Locale locale,
-            Map<String, BigDecimal> manualPrices) {
+            Map<String, BigDecimal> manualPrices, List<String> notes) {
+
+        public Input(OrderSummary order, List<OrderLine> lines, List<BomLineRow> bomLines, List<PriceRow> prices,
+                Settings settings, Map<String, String> selections, BigDecimal marginOverride,
+                List<String> packagingClassPrefixes, LocalDateTime now, Locale locale,
+                Map<String, BigDecimal> manualPrices) {
+            this(order, lines, bomLines, prices, settings, selections, marginOverride, packagingClassPrefixes, now,
+                    locale, manualPrices, null);
+        }
 
         public Input(OrderSummary order, List<OrderLine> lines, List<BomLineRow> bomLines, List<PriceRow> prices,
                 Settings settings, Map<String, String> selections, BigDecimal marginOverride,
@@ -94,6 +107,9 @@ public final class QuotationCalculator {
     public static Plan calculate(Input in) {
         Locale locale = in.locale() == null ? I18n.currentLocale() : in.locale();
         List<String> warnings = new ArrayList<>();
+        if (in.notes() != null) {
+            warnings.addAll(in.notes());
+        }
         Map<String, List<SupplierPrice>> suppliers = suppliersByMaterial(
                 in.prices().stream().filter(p -> !p.processing()).toList());
         Map<String, List<SupplierPrice>> processors = suppliersByMaterial(
@@ -161,8 +177,16 @@ public final class QuotationCalculator {
             BigDecimal unitPrice = chosen == null ? null : chosen.price();
             BigDecimal amount = unitPrice == null ? BigDecimal.ZERO
                     : totalQty.multiply(unitPrice).setScale(LINE, RoundingMode.HALF_UP);
-            String check = processing && chosen != null ? "OK"
-                    : priceCheck(unitPrice, row.basePrice(), low, high);
+            // Compare with a SECOND price: the last purchase price checked against itself would always be OK.
+            BigDecimal cheapest = strategy.isEmpty() ? null : strategy.get(0).price();
+            BigDecimal reference = chosen != null && chosen == last ? cheapest
+                    : row.basePrice() != null && row.basePrice().signum() > 0 ? row.basePrice() : null;
+            if (reference == null && chosen != null && chosen != last && !strategy.isEmpty()
+                    && strategy.get(0) != chosen) {
+                reference = cheapest;
+            }
+            String check = processing && chosen != null && reference == null ? "OK"
+                    : priceCheck(unitPrice, reference, low, high);
             if (chosen == null) {
                 missing++;
             } else {
@@ -178,7 +202,7 @@ public final class QuotationCalculator {
                     row.materialCode(), row.materialName(), row.spec(), row.unit(), row.materialClass(), perUnit,
                     orderQty, totalQty, offers, chosen == null ? null : chosen.key(),
                     chosen == null ? null : chosen.supplierCode(), chosen == null ? null : chosen.supplierName(),
-                    unitPrice, amount, strategy.isEmpty() ? null : strategy.get(0).price(), row.basePrice(), check,
+                    unitPrice, amount, cheapest, row.basePrice(), check,
                     chosen == null ? null : chosen.source(), fromLast ? last.purchaseDate() : null,
                     fromLast ? last.poNo() : null,
                     processing ? QuotationViews.ITEM_PROCESSING : QuotationViews.ITEM_MATERIAL,
@@ -239,7 +263,7 @@ public final class QuotationCalculator {
                 : firstUnit != null ? firstUnit.marginRate()
                 : emptyTier == null ? BigDecimal.ZERO : emptyTier.ratePercent();
         BigDecimal marginTierMin = overridden ? null
-                : firstUnit != null ? firstUnit.marginTierMin() : emptyTier == null ? null : emptyTier.minAmount();
+                : firstUnit != null ? firstUnit.marginTierMin() : emptyTier == null ? null : emptyTier.minQty();
         total = money(total);
         BigDecimal unitPrice = totalOrderQty.signum() > 0
                 ? total.divide(totalOrderQty, LINE, RoundingMode.HALF_UP) : null;
@@ -315,11 +339,12 @@ public final class QuotationCalculator {
     }
 
     /**
-     * The calculation for one finished product: MATERIAL fees on the BOM cost
-     * per unit, COST fees on that plus MATERIAL fees, the margin tier by the
-     * cost before profit PER UNIT, PRICE fees on cost before profit plus
-     * profit. Unit amounts are kept to 4 decimals; line total = unit price x
-     * quantity.
+     * The calculation for one finished product, as on the purchasing
+     * department's manual quotation sheet: MATERIAL fees on the BOM cost per
+     * unit, FIXED fees as their amount per unit, COST fees on the BOM cost plus
+     * those; profit = BOM cost per unit x the margin of the tier the ORDER LINE
+     * QUANTITY reaches; PRICE fees on cost before profit plus profit. Unit
+     * amounts are kept to 4 decimals; line total = unit price x quantity.
      */
     static UnitCalc perUnit(OrderLine l, BigDecimal productUnit, BigDecimal packagingUnit, BigDecimal bomUnit,
             List<Fee> fees, List<MarginTier> tiers, BigDecimal marginOverride) {
@@ -328,6 +353,12 @@ public final class QuotationCalculator {
         for (Fee f : fees) {
             if (QuotationFeeBase.MATERIAL.name().equals(f.base())) {
                 FeeAmount a = unitFee(f, bomUnit);
+                amounts.add(a);
+                materialFees = materialFees.add(a.amount());
+            } else if (QuotationFeeBase.FIXED.name().equals(f.base())) {
+                // A fixed amount per finished product; its base is one piece.
+                FeeAmount a = new FeeAmount(f.code(), f.base(), f.ratePercent(), BigDecimal.ONE,
+                        nz(f.ratePercent()).setScale(LINE, RoundingMode.HALF_UP));
                 amounts.add(a);
                 materialFees = materialFees.add(a.amount());
             }
@@ -342,10 +373,10 @@ public final class QuotationCalculator {
             }
         }
         BigDecimal costBeforeProfit = costBase.add(costFees);
-        MarginTier tier = tierFor(costBeforeProfit, tiers);
+        MarginTier tier = tierFor(nz(l.qty()), tiers);
         boolean overridden = marginOverride != null;
         BigDecimal marginRate = overridden ? marginOverride : tier == null ? BigDecimal.ZERO : tier.ratePercent();
-        BigDecimal profit = unitPercent(costBeforeProfit, marginRate);
+        BigDecimal profit = unitPercent(bomUnit, marginRate);
         BigDecimal priceBase = costBeforeProfit.add(profit);
         BigDecimal priceFees = BigDecimal.ZERO;
         for (Fee f : fees) {
@@ -359,7 +390,7 @@ public final class QuotationCalculator {
         BigDecimal totalPrice = money(unitPrice.multiply(nz(l.qty())));
         return new UnitCalc(l.lineId(), l.productCode(), l.productName(), l.qty(), unitScale(productUnit),
                 unitScale(packagingUnit), unitScale(bomUnit), amounts, unitScale(costBeforeProfit), marginRate,
-                overridden || tier == null ? null : tier.minAmount(), overridden, profit, unitPrice, totalPrice);
+                overridden || tier == null ? null : tier.minQty(), overridden, profit, unitPrice, totalPrice);
     }
 
     private static FeeAmount unitFee(Fee f, BigDecimal base) {
@@ -442,16 +473,16 @@ public final class QuotationCalculator {
         return "OK";
     }
 
-    /** Highest tier whose minimum the cost reaches; below all of them, the lowest tier. */
-    static MarginTier tierFor(BigDecimal cost, List<MarginTier> tiers) {
+    /** Highest tier whose minimum quantity the order line quantity reaches; below all of them, the lowest tier. */
+    static MarginTier tierFor(BigDecimal qty, List<MarginTier> tiers) {
         if (tiers == null || tiers.isEmpty()) {
             return null;
         }
         List<MarginTier> sorted = tiers.stream()
-                .sorted(Comparator.comparing(t -> nz(t.minAmount()))).toList();
+                .sorted(Comparator.comparing(t -> nz(t.minQty()))).toList();
         MarginTier chosen = sorted.get(0);
         for (MarginTier t : sorted) {
-            if (cost.compareTo(nz(t.minAmount())) >= 0) {
+            if (qty.compareTo(nz(t.minQty())) >= 0) {
                 chosen = t;
             }
         }

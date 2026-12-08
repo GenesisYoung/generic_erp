@@ -36,7 +36,8 @@ class QuotationExcelExporterTest {
             assertTrue(text.contains("产品物料小计"));
             assertTrue(text.contains("包装物料"));
             assertTrue(text.contains("管理费"));
-            assertTrue(text.contains("811.25"), "total is written");
+            assertTrue(text.contains("986.7"), "total is written");
+            assertTrue(text.contains("装配费"));
             assertTrue(text.contains("单价超高"));
             assertTrue(allText(wb.getSheetAt(1)).contains("S2 Ltd"), "every compared supplier is listed");
         }
