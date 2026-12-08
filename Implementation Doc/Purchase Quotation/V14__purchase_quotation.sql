@@ -16,10 +16,10 @@
 CREATE TABLE IF NOT EXISTS quotation_rate_tb (
     id            BIGINT         NOT NULL AUTO_INCREMENT,
     kind          VARCHAR(10)    NOT NULL,   -- FEE or MARGIN
-    code          VARCHAR(40)    NULL,       -- FEE: SHIPPING, LOADING, MANAGEMENT, MATERIAL_LOSS, DEVELOPMENT, TAX
-    base          VARCHAR(10)    NULL,       -- FEE: MATERIAL, COST or PRICE
+    code          VARCHAR(40)    NULL,       -- FEE: SHIPPING, ASSEMBLY (was LOADING), MANAGEMENT, MATERIAL_LOSS, DEVELOPMENT, TAX
+    base          VARCHAR(10)    NULL,       -- FEE: MATERIAL, COST, PRICE or FIXED (V21)
     rate_percent  DECIMAL(9, 4)  NOT NULL,   -- 2.5 = 2.5%
-    min_amount    DECIMAL(18, 2) NULL,       -- MARGIN: tier applies from this cost (before profit)
+    min_amount    DECIMAL(18, 2) NULL,       -- MARGIN: tier applies from this order line quantity (V21)
     sort_order    INT            NOT NULL,
     is_enabled    BIT(1)         NOT NULL,
     updated_at    DATETIME(6)    NULL,

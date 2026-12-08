@@ -442,6 +442,99 @@ erp:
         ) lp
         LEFT JOIN SUPPLIER ls WITH (NOLOCK) ON ls.CODE = lp.supplier_code
         ORDER BY bl.line_serial, bl.kind_order, bl.line_no
+      # Packaging BOM for order lines that have none of their own (added 2026-12-08: a quotation
+      # without packaging came out about 1 RMB per lamp too low against the manual sheet).
+      # :lineIds = the order lines (ORDCORD2.ERI) without ORDBOM3 rows; :orderNo is also bound.
+      #  1. The ORDBOM3 packaging BOM of the NEWEST OTHER order line of the same product
+      #     (ORDCORD2.PROD) that has one; fallback_from = that order's no.
+      #  2. Else the product's standard packaging BOM PKPRODBOM (MPROD = product, one level);
+      #     fallback_from = 'PKPRODBOM'.
+      # Same aliases as bom-line-query. Keys are prefixed with F + the order line, so a borrowed BOM
+      # used by two lines of this order stays two separate trees. Blank to switch the fallback off.
+      packaging-fallback-query: |
+        SELECT
+            bl.bom_kind                                           AS bom_kind,
+            RTRIM(bl.bom_code)                                    AS bom_code,
+            RTRIM(bl.line_eri)                                    AS line_id,
+            RTRIM(bl.product_code)                                AS product_code,
+            bl.order_qty                                          AS order_qty,
+            bl.line_no                                            AS line_no,
+            bl.bom_level                                          AS bom_level,
+            RTRIM(bl.material_code)                               AS material_code,
+            RTRIM(pr.CNAME)                                       AS material_name,
+            COALESCE(NULLIF(RTRIM(bl.spec), ''), RTRIM(pr.SPEC))  AS spec,
+            RTRIM(pr.UNIT)                                        AS unit,
+            RTRIM(pr.CLAS)                                        AS material_class,
+            bl.qty_per_unit                                       AS qty_per_unit,
+            bl.leaf                                               AS leaf,
+            lp.price                                              AS base_price,
+            lp.supplier_code                                      AS last_supplier_code,
+            RTRIM(ls.CNAME)                                       AS last_supplier_name,
+            lp.purchase_date                                      AS last_purchase_date,
+            lp.po_no                                              AS last_po_no,
+            lp.tax_rate                                           AS last_tax_rate,
+            lp.currency                                           AS last_currency,
+            0                                                     AS processing,
+            bl.line_key                                           AS line_key,
+            bl.parent_key                                         AS parent_key,
+            RTRIM(bl.fallback_from)                               AS fallback_from
+        FROM (
+            SELECT CAST('PACKAGING' AS varchar(10)) AS bom_kind, src.bom_code AS bom_code,
+                   cl.ERI AS line_eri, cl.PROD AS product_code, cl.QTY AS order_qty, cl.SERIAL AS line_serial,
+                   l.SERIAL AS line_no, l.LVL AS bom_level, l.SUBPROD AS material_code, l.SPEC AS spec,
+                   l.QTY AS qty_per_unit,
+                   CASE WHEN l.VIRTUAL = 1 OR EXISTS (
+                            SELECT 1 FROM ORDBOM3 ch WITH (NOLOCK)
+                            WHERE ch.CODE = l.CODE AND ch.PERI = l.ERI)
+                        THEN 0 ELSE 1 END AS leaf,
+                   'F' + RTRIM(cl.ERI) + ':' + RTRIM(l.ERI) AS line_key,
+                   CASE WHEN ISNULL(RTRIM(l.PERI), '') = '' THEN NULL
+                        ELSE 'F' + RTRIM(cl.ERI) + ':' + RTRIM(l.PERI) END AS parent_key,
+                   src.order_no AS fallback_from
+            FROM ORDCORD2 cl WITH (NOLOCK)
+            CROSS APPLY (
+                SELECT TOP 1 p.BOMCODE AS bom_code, RTRIM(ph.CODE) AS order_no
+                FROM ORDCORD2 p WITH (NOLOCK)
+                JOIN ORDCORD1 ph WITH (NOLOCK) ON ph.ERI = p.MASTERI
+                WHERE p.PROD = cl.PROD AND p.ERI <> cl.ERI AND ISNULL(p.BOMCODE, '') <> ''
+                  AND EXISTS (SELECT 1 FROM ORDBOM3 x WITH (NOLOCK) WHERE x.CODE = p.BOMCODE)
+                ORDER BY ph.SDATE DESC, ph.ERI DESC
+            ) src
+            JOIN ORDBOM3 l WITH (NOLOCK) ON l.CODE = src.bom_code
+            WHERE cl.ERI IN (:lineIds)
+            UNION ALL
+            SELECT CAST('PACKAGING' AS varchar(10)), 'PKPRODBOM',
+                   cl.ERI, cl.PROD, cl.QTY, cl.SERIAL,
+                   k.SERIAL, 1, k.SUBPROD, k.SPEC,
+                   k.QTY,
+                   CASE WHEN k.VIRTUAL = 1 THEN 0 ELSE 1 END,
+                   'F' + RTRIM(cl.ERI) + ':S' + RTRIM(k.ERI),
+                   NULL,
+                   'PKPRODBOM'
+            FROM ORDCORD2 cl WITH (NOLOCK)
+            JOIN PKPRODBOM k WITH (NOLOCK) ON k.MPROD = cl.PROD
+            WHERE cl.ERI IN (:lineIds)
+              AND NOT EXISTS (
+                  SELECT 1 FROM ORDCORD2 p WITH (NOLOCK)
+                  JOIN ORDBOM3 x WITH (NOLOCK) ON x.CODE = p.BOMCODE
+                  WHERE p.PROD = cl.PROD AND p.ERI <> cl.ERI AND ISNULL(p.BOMCODE, '') <> '')
+        ) bl
+        LEFT JOIN PRODUCT pr WITH (NOLOCK) ON pr.CODE = bl.material_code
+        OUTER APPLY (
+            SELECT TOP 1 COALESCE(NULLIF(o.PRICETAX, 0), o.PRICE) AS price,
+                   COALESCE(NULLIF(RTRIM(o.SUPP), ''), RTRIM(oh.SUPP)) AS supplier_code,
+                   oh.SDATE AS purchase_date, RTRIM(oh.CODE) AS po_no,
+                   CASE WHEN o.PRICETAX > o.PRICE THEN ROUND((o.PRICETAX / o.PRICE - 1) * 100, 0)
+                        ELSE 0 END AS tax_rate,
+                   COALESCE(NULLIF(RTRIM(o.CURR), ''), RTRIM(oh.CURR)) AS currency
+            FROM ORDSPHS2 o WITH (NOLOCK)
+            JOIN ORDSPHS1 oh WITH (NOLOCK) ON oh.ERI = o.MASTERI
+            WHERE o.PROD = bl.material_code AND COALESCE(NULLIF(o.PRICETAX, 0), o.PRICE) > 0
+              AND ISNULL(oh.SCRUTINY, '') <> ''
+            ORDER BY oh.SDATE DESC, oh.INDATETIME DESC, oh.CODE DESC, o.SERIAL DESC
+        ) lp
+        LEFT JOIN SUPPLIER ls WITH (NOLOCK) ON ls.CODE = lp.supplier_code
+        ORDER BY bl.line_serial, bl.line_no
       # Purchase strategy (采购策略) prices: PHSSPROMOT1 header / PHSSPROMOT2 lines, valid today,
       # newest line per material and supplier. Price = PHSSPROMOT2.PRICE, INCLUDING tax (decided
       # 2026-11-26: tax-inclusive throughout, like the last PO price ORDSPHS2.PRICETAX; PRC is the

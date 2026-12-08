@@ -2,6 +2,7 @@ package com.gsgd.generic_erp.service.purchase.quotation;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -134,5 +135,38 @@ class QuotationServiceTest {
                 java.util.Map.of("A", new java.math.BigDecimal("-1"))));
         assertThrows(QuotationException.class, () -> QuotationService.checkManualPrices(
                 java.util.Map.of("A", new java.math.BigDecimal("0.1234567"))));
+    }
+
+    static BomLineRow pack(String lineId, String product, String material, String from) {
+        return new BomLineRow("PACKAGING", from, lineId, product, BigDecimal.TEN, 1, 1, material, material, null,
+                "PCS", "301", BigDecimal.ONE, true, null, "F" + lineId + ":" + material, null, null, false, from);
+    }
+
+    @Test
+    void linesWithoutPackagingBorrowAnEarlierOrdersOrTheStandardPackagingBom() {
+        List<OrderLineRow> rows = List.of(line("O-1", "L1", "P1", "B1", "B1", null),
+                line("O-1", "L2", "P2", "B2", null, null), line("O-1", "L3", "P3", "B3", null, null),
+                line("O-1", "L4", "P4", "B4", null, null));
+        List<BomLineRow> own = List.of(pack("L1", "P1", "BOX1", null));
+        when(reader.packagingFallback(eq("O-1"), eq(List.of("L2", "L3", "L4")))).thenReturn(List.of(
+                pack("L2", "P2", "BOX2", "26177"), pack("L3", "P3", "BOX3", "PKPRODBOM")));
+        List<String> notes = new java.util.ArrayList<>();
+
+        List<BomLineRow> out = QuotationService.withPackagingFallback(reader, "O-1", rows, own, notes);
+
+        assertEquals(3, out.size());
+        assertEquals(3, notes.size(), notes.toString());
+        assertTrue(notes.get(0).contains("26177") && notes.get(0).contains("P2"), notes.get(0));
+        assertTrue(notes.get(1).contains("PKPRODBOM") && notes.get(1).contains("P3"), notes.get(1));
+        assertTrue(notes.get(2).contains("P4"), "a line still without packaging is named");
+    }
+
+    @Test
+    void aFailingFallbackQueryDoesNotStopTheQuotation() {
+        List<OrderLineRow> rows = List.of(line("O-1", "L2", "P2", "B2", null, null));
+        when(reader.packagingFallback(any(), any())).thenThrow(new IllegalStateException("bad SQL"));
+        List<String> notes = new java.util.ArrayList<>();
+        assertEquals(List.of(), QuotationService.withPackagingFallback(reader, "O-1", rows, List.of(), notes));
+        assertEquals(1, notes.size());
     }
 }

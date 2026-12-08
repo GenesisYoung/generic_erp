@@ -21,10 +21,10 @@ import lombok.ToString;
  * <ul>
  * <li>{@code FEE}: an additional fee ({@code code} = a
  * {@link com.gsgd.generic_erp.enums.QuotationFeeCode}), a percentage of
- * {@code base}.</li>
+ * {@code base}, or for base FIXED an amount per finished product.</li>
  * <li>{@code MARGIN}: a profit margin tier. The tier with the highest
- * {@code minAmount} that the cost (materials plus fees, before profit)
- * reaches applies.</li>
+ * {@code minAmount} that the ORDER LINE QUANTITY reaches applies (since
+ * 2026-12-08; the column keeps its name but holds a quantity).</li>
  * </ul>
  * Rates are percentages: 2.5 means 2.5%. Maps to table: quotation_rate_tb.
  */
@@ -54,7 +54,7 @@ public class QuotationRate {
     @Column(name = "code", length = 40)
     private String code;
 
-    /** MATERIAL, COST or PRICE (FEE only). */
+    /** MATERIAL, COST, PRICE or FIXED (FEE only). */
     @Column(name = "base", length = 10)
     private String base;
 
@@ -62,7 +62,7 @@ public class QuotationRate {
     @Column(name = "rate_percent", precision = 9, scale = 4, nullable = false)
     private BigDecimal ratePercent;
 
-    /** Lower bound of the cost for this margin tier (MARGIN only). */
+    /** Lowest order line quantity of this margin tier (MARGIN only). */
     @Column(name = "min_amount", precision = 18, scale = 2)
     private BigDecimal minAmount;
 

@@ -38,6 +38,7 @@ public class JdbcLegacyQuotationReader implements LegacyQuotationReader {
     private final String priceQuery;
     private final String partQuery;
     private final String partBomQuery;
+    private final String packagingFallbackQuery;
 
     public JdbcLegacyQuotationReader(JdbcTemplate jdbcTemplate, String orderQuery, String bomLineQuery,
             String priceQuery) {
@@ -50,6 +51,12 @@ public class JdbcLegacyQuotationReader implements LegacyQuotationReader {
      */
     public JdbcLegacyQuotationReader(JdbcTemplate jdbcTemplate, String orderQuery, String bomLineQuery,
             String priceQuery, String partQuery, String partBomQuery) {
+        this(jdbcTemplate, orderQuery, bomLineQuery, priceQuery, partQuery, partBomQuery, null);
+    }
+
+    /** @param packagingFallbackQuery packaging BOM of order lines without one (may be blank: off) */
+    public JdbcLegacyQuotationReader(JdbcTemplate jdbcTemplate, String orderQuery, String bomLineQuery,
+            String priceQuery, String partQuery, String partBomQuery, String packagingFallbackQuery) {
         this.jdbc = new NamedParameterJdbcTemplate(jdbcTemplate);
         JdbcTemplate all = new JdbcTemplate(jdbcTemplate.getDataSource());
         all.setQueryTimeout(jdbcTemplate.getQueryTimeout());
@@ -60,6 +67,8 @@ public class JdbcLegacyQuotationReader implements LegacyQuotationReader {
         this.priceQuery = check(priceQuery, "erp.legacy.quotation.price-query");
         this.partQuery = check(partQuery, "erp.legacy.quotation.part-query");
         this.partBomQuery = check(partBomQuery, "erp.legacy.quotation.part-bom-query");
+        this.packagingFallbackQuery = check(packagingFallbackQuery,
+                "erp.legacy.quotation.packaging-fallback-query");
     }
 
     private static String check(String q, String property) {
@@ -127,6 +136,14 @@ public class JdbcLegacyQuotationReader implements LegacyQuotationReader {
         return unlimited.query(bomLineQuery, bomParams(orderNo, lineIds), BOM_ROW);
     }
 
+    @Override
+    public List<BomLineRow> packagingFallback(String orderNo, Collection<String> lineIds) {
+        if (packagingFallbackQuery == null || lineIds == null || lineIds.isEmpty()) {
+            return List.of();
+        }
+        return unlimited.query(packagingFallbackQuery, bomParams(orderNo, lineIds), BOM_ROW);
+    }
+
     /** One BOM line; the order BOM query and the standard BOM query use the same column names. */
     private static final org.springframework.jdbc.core.RowMapper<BomLineRow> BOM_ROW = (rs, i) -> new BomLineRow(
             blankToNull(str(rs, "bom_kind")), str(rs, "bom_code"), str(rs, "line_id"), str(rs, "product_code"),
@@ -134,7 +151,8 @@ public class JdbcLegacyQuotationReader implements LegacyQuotationReader {
             str(rs, "material_name"), str(rs, "spec"), str(rs, "unit"), str(rs, "material_class"),
             num(rs, "qty_per_unit"), rs.getInt("leaf") != 0, num(rs, "base_price"),
             blankToNull(str(rs, "line_key")), blankToNull(str(rs, "parent_key")), lastPurchase(rs),
-            hasColumn(rs, "processing") && rs.getInt("processing") != 0);
+            hasColumn(rs, "processing") && rs.getInt("processing") != 0,
+            hasColumn(rs, "fallback_from") ? blankToNull(str(rs, "fallback_from")) : null);
 
     private static Map<String, Object> bomParams(String orderNo, Collection<String> lineIds) {
         return Map.of("orderNo", orderNo == null ? "" : orderNo, "lineIds", List.copyOf(new LinkedHashSet<>(lineIds)));

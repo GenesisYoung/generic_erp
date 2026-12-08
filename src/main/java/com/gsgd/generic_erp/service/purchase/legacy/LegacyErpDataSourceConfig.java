@@ -85,7 +85,7 @@ public class LegacyErpDataSourceConfig {
         template.setQueryTimeout(props.getDatasource().getQueryTimeoutSeconds());
         LegacyErpProperties.QuotationQueries q = props.getQuotation();
         return new JdbcLegacyQuotationReader(template, q.getOrderQuery(), q.getBomLineQuery(), q.getPriceQuery(),
-                q.getPartQuery(), q.getPartBomQuery());
+                q.getPartQuery(), q.getPartBomQuery(), q.getPackagingFallbackQuery());
     }
 
     /** True when erp.legacy.purchase-order.line-query has text (a SpEL check would break on quotes in the SQL). */

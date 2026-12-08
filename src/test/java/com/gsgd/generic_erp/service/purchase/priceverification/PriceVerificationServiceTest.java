@@ -103,7 +103,8 @@ class PriceVerificationServiceTest {
         Item box = p.packagingItems().get(0);
         assertEquals("STRATEGY", box.priceSource(), "never bought: the strategy price");
         assertEquals(0, new BigDecimal("12.4").compareTo(p.bomUnitCost()));
-        assertTrue(p.warnings().isEmpty(), p.warnings().toString());
+        assertEquals("HIGH", m1.priceCheck(), "last purchase 2.00 vs cheapest strategy 1.50");
+        assertEquals(1, p.warnings().size(), p.warnings().toString());
     }
 
     @Test

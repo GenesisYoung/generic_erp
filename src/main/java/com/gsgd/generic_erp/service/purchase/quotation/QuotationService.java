@@ -9,6 +9,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -129,6 +130,7 @@ public class QuotationService {
         }
         List<BomLineRow> bomLines;
         List<PriceRow> prices;
+        List<String> notes = new ArrayList<>();
         try {
             List<String> lineIds = rows.stream().map(OrderLineRow::lineId).filter(Objects::nonNull).toList();
             bomLines = reader.bomLines(orderNo.strip(), lineIds);
@@ -143,6 +145,7 @@ public class QuotationService {
                 log.warn("Quotation: no BOM rows for order {} (line ids {}). Check: {}", orderNo.strip(), lineIds,
                         diagnose(reader, orderNo.strip(), lineIds));
             }
+            bomLines = withPackagingFallback(reader, orderNo.strip(), rows, bomLines, notes);
             Set<String> materials = new LinkedHashSet<>();
             for (BomLineRow b : bomLines) {
                 if ((b.leaf() || b.processing()) && b.materialCode() != null) {
@@ -164,7 +167,60 @@ public class QuotationService {
                 saved.marginTiers(), saved.priceCheckLow(), saved.priceCheckHigh());
         return QuotationCalculator.calculate(new QuotationCalculator.Input(summary(rows), lines(rows), bomLines,
                 prices, effective, req.selections(), req.marginRate(), packagingClassPrefixes,
-                LocalDateTime.now(clock.withZone(ZoneId.of(zone))), I18n.currentLocale(), req.manualPrices()));
+                LocalDateTime.now(clock.withZone(ZoneId.of(zone))), I18n.currentLocale(), req.manualPrices(),
+                notes));
+    }
+
+    /**
+     * Order lines without a packaging BOM of their own borrow one (the newest
+     * other order of the same product, else the standard packaging BOM), so
+     * the quotation is not missing packaging cost; each borrowed source and
+     * each line still without packaging gets a note.
+     */
+    static List<BomLineRow> withPackagingFallback(LegacyQuotationReader reader, String orderNo,
+            List<OrderLineRow> rows, List<BomLineRow> bomLines, List<String> notes) {
+        Set<String> withPackaging = new HashSet<>();
+        for (BomLineRow b : bomLines) {
+            if ("PACKAGING".equalsIgnoreCase(b.bomKind()) && b.lineId() != null) {
+                withPackaging.add(b.lineId());
+            }
+        }
+        List<String> missing = rows.stream().map(OrderLineRow::lineId)
+                .filter(id -> id != null && !withPackaging.contains(id)).distinct().toList();
+        if (missing.isEmpty()) {
+            return bomLines;
+        }
+        List<BomLineRow> borrowed;
+        try {
+            borrowed = reader.packagingFallback(orderNo, missing);
+        } catch (RuntimeException e) {
+            log.warn("Quotation: reading the packaging BOM fallback failed for order {}", orderNo, e);
+            borrowed = List.of();
+        }
+        Map<String, Set<String>> productsBySource = new LinkedHashMap<>();
+        Set<String> covered = new HashSet<>();
+        for (BomLineRow b : borrowed) {
+            covered.add(b.lineId());
+            productsBySource.computeIfAbsent(b.fallbackFrom() == null ? "" : b.fallbackFrom(),
+                    k -> new LinkedHashSet<>()).add(b.productCode());
+        }
+        Locale locale = I18n.currentLocale();
+        productsBySource.forEach((source, products) -> notes.add("PKPRODBOM".equals(source)
+                ? I18n.t(locale, "quotation.warn.packagingStandard", String.join(", ", products))
+                : I18n.t(locale, "quotation.warn.packagingFromOrder", source, String.join(", ", products))));
+        List<String> none = rows.stream().filter(r -> missing.contains(r.lineId()) && !covered.contains(r.lineId()))
+                .map(OrderLineRow::productCode).filter(Objects::nonNull).distinct().toList();
+        if (!none.isEmpty()) {
+            notes.add(I18n.t(locale, "quotation.warn.noPackaging", String.join(", ", none)));
+        }
+        if (borrowed.isEmpty()) {
+            return bomLines;
+        }
+        log.info("Quotation: order {} borrowed {} packaging BOM rows for {} line(s) without one ({})", orderNo,
+                borrowed.size(), covered.size(), productsBySource.keySet());
+        List<BomLineRow> out = new ArrayList<>(bomLines);
+        out.addAll(borrowed);
+        return out;
     }
 
     /** A typed-in price must be a number of at most 6 decimals and below 100,000,000 (0 = none). */

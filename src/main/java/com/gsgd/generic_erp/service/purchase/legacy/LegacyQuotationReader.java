@@ -27,6 +27,17 @@ public interface LegacyQuotationReader {
     List<BomLineRow> bomLines(String orderNo, Collection<String> lineIds);
 
     /**
+     * Packaging lines for order lines that have no packaging BOM of their own
+     * (no ORDBOM3 rows): the packaging BOM of the newest other order line of
+     * the same product, else the product's standard packaging BOM (PKPRODBOM).
+     * Same row shape as {@link #bomLines}, with {@code fallbackFrom} set.
+     * Empty when the query is not configured.
+     */
+    default List<BomLineRow> packagingFallback(String orderNo, Collection<String> lineIds) {
+        return List.of();
+    }
+
+    /**
      * One log line that says which server and database the application reads
      * and how many rows each step of the BOM lookup finds. Only called when
      * {@link #bomLines} returned nothing.
@@ -99,14 +110,28 @@ public interface LegacyQuotationReader {
     record BomLineRow(String bomKind, String bomCode, String lineId, String productCode, BigDecimal orderQty,
             Integer lineNo, Integer level, String materialCode, String materialName, String spec, String unit,
             String materialClass, BigDecimal qtyPerUnit, boolean leaf, BigDecimal basePrice, String lineKey,
-            String parentKey, LastPurchase lastPurchase, boolean processing) {
+            String parentKey, LastPurchase lastPurchase, boolean processing, String fallbackFrom) {
+
+        /**
+         * @param fallbackFrom set only on packaging lines borrowed because the
+         *                     order line has no packaging BOM: the earlier order
+         *                     no. they come from, or PKPRODBOM (standard BOM)
+         */
+        public BomLineRow(String bomKind, String bomCode, String lineId, String productCode, BigDecimal orderQty,
+                Integer lineNo, Integer level, String materialCode, String materialName, String spec, String unit,
+                String materialClass, BigDecimal qtyPerUnit, boolean leaf, BigDecimal basePrice, String lineKey,
+                String parentKey, LastPurchase lastPurchase, boolean processing) {
+            this(bomKind, bomCode, lineId, productCode, orderQty, lineNo, level, materialCode, materialName, spec,
+                    unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, lastPurchase, processing,
+                    null);
+        }
 
         public BomLineRow(String bomKind, String bomCode, String lineId, String productCode, BigDecimal orderQty,
                 Integer lineNo, Integer level, String materialCode, String materialName, String spec, String unit,
                 String materialClass, BigDecimal qtyPerUnit, boolean leaf, BigDecimal basePrice, String lineKey,
                 String parentKey) {
             this(bomKind, bomCode, lineId, productCode, orderQty, lineNo, level, materialCode, materialName, spec,
-                    unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, null, false);
+                    unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, null, false, null);
         }
 
         public BomLineRow(String bomKind, String bomCode, String lineId, String productCode, BigDecimal orderQty,
@@ -114,7 +139,7 @@ public interface LegacyQuotationReader {
                 String materialClass, BigDecimal qtyPerUnit, boolean leaf, BigDecimal basePrice, String lineKey,
                 String parentKey, LastPurchase lastPurchase) {
             this(bomKind, bomCode, lineId, productCode, orderQty, lineNo, level, materialCode, materialName, spec,
-                    unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, lastPurchase, false);
+                    unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, lastPurchase, false, null);
         }
     }
 

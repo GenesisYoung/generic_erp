@@ -28,8 +28,9 @@ import lombok.RequiredArgsConstructor;
 /**
  * Fee rates and profit margin tiers of purchase quotations
  * (quotation_rate_tb). Until someone saves the settings page, the defaults
- * apply: the fees of {@link QuotationFeeCode} and the margin tiers decided on
- * 2026-11-25 (order total: 3,000 or more = 10%, below = 15%).
+ * apply: the fees of {@link QuotationFeeCode} and the margin tiers of the
+ * manual quotation sheet (order line quantity: 3,000 pieces or more = 10%,
+ * fewer = 15%; changed from order amounts on 2026-12-08).
  */
 @Service
 @RequiredArgsConstructor
@@ -37,11 +38,13 @@ public class QuotationSettingsService {
 
     static final BigDecimal HUNDRED = BigDecimal.valueOf(100);
 
-    /** Default margin tiers: [minimum cost, percent]. */
+    /** Default margin tiers: [minimum order line quantity, percent]. */
     static final List<MarginTier> DEFAULT_TIERS = List.of(
             new MarginTier(BigDecimal.ZERO, new BigDecimal("15")),
-            new MarginTier(new BigDecimal("1000"), new BigDecimal("15")),
             new MarginTier(new BigDecimal("3000"), new BigDecimal("10")));
+
+    /** Highest fixed amount per finished product a FIXED fee may have. */
+    static final BigDecimal MAX_FIXED = new BigDecimal("1000000");
 
     private final QuotationRateRepository repository;
 
@@ -86,7 +89,7 @@ public class QuotationSettingsService {
         i = 0;
         for (MarginTier t : tiers) {
             rows.add(QuotationRate.builder().kind(QuotationRate.KIND_MARGIN).ratePercent(t.ratePercent())
-                    .minAmount(t.minAmount()).sortOrder(i++).enabled(true).updatedAt(now).updatedBy(userId)
+                    .minAmount(t.minQty()).sortOrder(i++).enabled(true).updatedAt(now).updatedBy(userId)
                     .build());
         }
         repository.saveAll(rows);
@@ -109,7 +112,7 @@ public class QuotationSettingsService {
             if (o == null) {
                 out.add(f);
             } else {
-                checkRate(o.ratePercent());
+                checkFee(f.base(), o.ratePercent());
                 out.add(new Fee(f.code(), f.base(), o.ratePercent(), o.enabled()));
             }
         }
@@ -130,7 +133,7 @@ public class QuotationSettingsService {
             if (f.base() == null || !bases.contains(f.base())) {
                 throw new QuotationException(400, "quotation.error.feeBase");
             }
-            checkRate(f.ratePercent());
+            checkFee(f.base(), f.ratePercent());
         }
         return fees;
     }
@@ -141,15 +144,26 @@ public class QuotationSettingsService {
         }
         Set<BigDecimal> mins = new HashSet<>();
         for (MarginTier t : tiers) {
-            if (t == null || t.minAmount() == null || t.minAmount().signum() < 0) {
+            if (t == null || t.minQty() == null || t.minQty().signum() < 0) {
                 throw new QuotationException(400, "quotation.error.tierMin");
             }
-            if (!mins.add(t.minAmount().stripTrailingZeros())) {
+            if (!mins.add(t.minQty().stripTrailingZeros())) {
                 throw new QuotationException(400, "quotation.error.tierDuplicate");
             }
             checkRate(t.ratePercent());
         }
-        return tiers.stream().sorted((a, b) -> a.minAmount().compareTo(b.minAmount())).toList();
+        return tiers.stream().sorted((a, b) -> a.minQty().compareTo(b.minQty())).toList();
+    }
+
+    /** A percentage from 0 to 100, or for a FIXED fee an amount from 0 to {@link #MAX_FIXED}. */
+    static void checkFee(String base, BigDecimal value) {
+        if (QuotationFeeBase.FIXED.name().equals(base)) {
+            if (value == null || value.signum() < 0 || value.compareTo(MAX_FIXED) > 0) {
+                throw new QuotationException(400, "quotation.error.fixedRange");
+            }
+            return;
+        }
+        checkRate(value);
     }
 
     static void checkRate(BigDecimal rate) {
