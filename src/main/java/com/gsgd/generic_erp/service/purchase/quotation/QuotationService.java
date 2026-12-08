@@ -168,7 +168,7 @@ public class QuotationService {
     }
 
     /** A typed-in price must be a number of at most 6 decimals and below 100,000,000 (0 = none). */
-    static void checkManualPrices(Map<String, BigDecimal> prices) {
+    public static void checkManualPrices(Map<String, BigDecimal> prices) {
         if (prices == null) {
             return;
         }

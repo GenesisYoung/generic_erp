@@ -188,6 +188,26 @@ public class LegacyErpProperties {
          */
         private String priceQuery;
 
+        /**
+         * Price verification (采购价格核查) part search: parts with a standard
+         * BOM whose code, name or spec matches. Parameters :keyword, :pattern
+         * (%keyword%, LIKE-escaped with \\), :prefix (keyword%), :kind
+         * (ALL / FINISHED / SEMI), :limit. Required aliases: part_code,
+         * part_name, spec, unit, part_class, class_name, made_type,
+         * has_product_bom, has_packaging_bom, used_as_component. Blank = off.
+         */
+        private String partQuery;
+
+        /**
+         * Standard BOM of one part ({@code :partCode}), same aliases as
+         * {@link #bomLineQuery} (line_id = product_code = the part,
+         * order_qty = 1). Blank = off.
+         */
+        private String partBomQuery;
+
+        /** Most parts one search returns. */
+        private int partSearchLimit = 50;
+
         /** Orders whose purchase plan is dated in the last N days are listed. */
         private int lookbackDays = 90;
 
