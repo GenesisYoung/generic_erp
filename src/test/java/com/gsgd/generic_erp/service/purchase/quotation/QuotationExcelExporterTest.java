@@ -49,6 +49,22 @@ class QuotationExcelExporterTest {
     }
 
     @Test
+    void theBomSourceAndTheBomDifferencesAreWritten() throws Exception {
+        Plan plan = QuotationCalculatorTest.calc("100", Map.of(), QuotationCalculatorTest.defaults(), null)
+                .withBom("STANDARD", java.util.List.of(new com.gsgd.generic_erp.dto.purchase.QuotationViews
+                        .BomDifference("L1", "CHA422-903-W2713H", "MISSING_IN_ORDER", "102-400027", "雷达微波模块",
+                                null, null, java.math.BigDecimal.ONE)));
+        try (XSSFWorkbook wb = new XSSFWorkbook(new ByteArrayInputStream(
+                QuotationExcelExporter.write(plan, Locale.SIMPLIFIED_CHINESE)))) {
+            String text = allText(wb.getSheetAt(0));
+            assertTrue(text.contains("标准BOM（产品资料）"), "the BOM source is written");
+            assertTrue(text.contains("BOM差异"));
+            assertTrue(text.contains("订单BOM缺少"));
+            assertTrue(text.contains("102-400027"));
+        }
+    }
+
+    @Test
     void amountsFollowUsageAndEachSubtotalHasAUnitCost() throws Exception {
         Plan plan = QuotationCalculatorTest.calc("100", Map.of(), QuotationCalculatorTest.defaults(), null);
         try (XSSFWorkbook wb = new XSSFWorkbook(new ByteArrayInputStream(

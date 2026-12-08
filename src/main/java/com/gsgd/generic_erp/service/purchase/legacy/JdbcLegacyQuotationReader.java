@@ -152,7 +152,8 @@ public class JdbcLegacyQuotationReader implements LegacyQuotationReader {
             num(rs, "qty_per_unit"), rs.getInt("leaf") != 0, num(rs, "base_price"),
             blankToNull(str(rs, "line_key")), blankToNull(str(rs, "parent_key")), lastPurchase(rs),
             hasColumn(rs, "processing") && rs.getInt("processing") != 0,
-            hasColumn(rs, "fallback_from") ? blankToNull(str(rs, "fallback_from")) : null);
+            hasColumn(rs, "fallback_from") ? blankToNull(str(rs, "fallback_from")) : null,
+            hasColumn(rs, "bought_parent") && rs.getInt("bought_parent") != 0);
 
     private static Map<String, Object> bomParams(String orderNo, Collection<String> lineIds) {
         return Map.of("orderNo", orderNo == null ? "" : orderNo, "lineIds", List.copyOf(new LinkedHashSet<>(lineIds)));

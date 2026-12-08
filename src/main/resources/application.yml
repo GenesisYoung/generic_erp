@@ -126,6 +126,9 @@ erp:
       # all = every open sales order (decided 2026-11-26); unbought = only orders whose
       # purchase plan is not fully bought (the first rule, with include-partly-bought).
       order-scope: ${ERP_QUOTATION_ORDER_SCOPE:all}
+      # A BOM part whose name contains one of these is discontinued (old-ERP names such as
+      # "雷达微波模块（永久停用）"); the quotation warns about it.
+      discontinued-markers: ${ERP_QUOTATION_DISCONTINUED_MARKERS:停用}
     exception:
       # 采购异常: who is alerted when an exception is reported or changes status
       # (besides the reporter, the order's purchaser and the handler).
@@ -389,13 +392,17 @@ erp:
             lp.tax_rate                                           AS last_tax_rate,
             lp.currency                                           AS last_currency,
             CASE WHEN pr.MADETYPE = 3 AND bl.leaf = 0 THEN 1 ELSE 0 END AS processing,
+            -- A bought part (MADETYPE 0, not virtual) with sub-lines: only the sub-lines are priced,
+            -- so the quotation warns (order 26398: discontinued radar module 602-100229 held the
+            -- driver and wires as sub-lines; its own 9 RMB were left out, checked 2026-12-08).
+            CASE WHEN bl.leaf = 0 AND bl.virtual_flag = 0 AND pr.MADETYPE = 0 THEN 1 ELSE 0 END AS bought_parent,
             bl.line_key                                           AS line_key,
             bl.parent_key                                         AS parent_key
         FROM (
             SELECT CAST('PRODUCT' AS varchar(10)) AS bom_kind, 1 AS kind_order, pb.CODE AS bom_code,
                    cl.ERI AS line_eri, cl.PROD AS product_code, cl.QTY AS order_qty, cl.SERIAL AS line_serial,
                    l.SERIAL AS line_no, l.LVL AS bom_level, l.SUBPROD AS material_code, l.SPEC AS spec,
-                   l.QTY AS qty_per_unit,
+                   l.QTY AS qty_per_unit, ISNULL(l.VIRTUAL, 0) AS virtual_flag,
                    CASE WHEN l.VIRTUAL = 1 OR EXISTS (
                             SELECT 1 FROM ORDBOM2 ch WITH (NOLOCK)
                             WHERE ch.MASTERI = l.MASTERI AND ch.PERI = l.ERI)
@@ -414,7 +421,7 @@ erp:
             SELECT CAST('PACKAGING' AS varchar(10)), 2, l.CODE,
                    cl.ERI, cl.PROD, cl.QTY, cl.SERIAL,
                    l.SERIAL, l.LVL, l.SUBPROD, l.SPEC,
-                   l.QTY,
+                   l.QTY, ISNULL(l.VIRTUAL, 0),
                    CASE WHEN l.VIRTUAL = 1 OR EXISTS (
                             SELECT 1 FROM ORDBOM3 ch WITH (NOLOCK)
                             WHERE ch.CODE = l.CODE AND ch.PERI = l.ERI)
@@ -676,6 +683,8 @@ erp:
             lp.tax_rate                                           AS last_tax_rate,
             lp.currency                                           AS last_currency,
             CASE WHEN pr.MADETYPE = 3 AND ch.n IS NOT NULL THEN 1 ELSE 0 END AS processing,
+            CASE WHEN ch.n IS NOT NULL AND ISNULL(t.virtual_flag, 0) = 0 AND pr.MADETYPE = 0
+                 THEN 1 ELSE 0 END                                AS bought_parent,
             t.line_key                                            AS line_key,
             t.parent_key                                          AS parent_key
         FROM tree t

@@ -1,5 +1,8 @@
 package com.gsgd.generic_erp.service.purchase.quotation;
 
+import static com.gsgd.generic_erp.dto.purchase.QuotationViews.BOM_SOURCE_ORDER;
+import static com.gsgd.generic_erp.dto.purchase.QuotationViews.BOM_SOURCE_STANDARD;
+
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Duration;
@@ -9,6 +12,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -25,6 +29,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import com.gsgd.generic_erp.configuration.i18n.I18n;
+import com.gsgd.generic_erp.dto.purchase.QuotationViews.BomDifference;
 import com.gsgd.generic_erp.dto.purchase.QuotationViews.CalculateRequest;
 import com.gsgd.generic_erp.dto.purchase.QuotationViews.OrderLine;
 import com.gsgd.generic_erp.dto.purchase.QuotationViews.OrderSummary;
@@ -70,6 +75,10 @@ public class QuotationService {
     private List<String> packagingClassPrefixes = List.of("3");
 
     /** List plans that are partly bought too (false = only plans with nothing bought yet). */
+    /** A BOM part whose name contains one of these is discontinued (e.g. 雷达微波模块（永久停用）). */
+    @Value("${erp.purchase.quotation.discontinued-markers:停用}")
+    List<String> discontinuedMarkers = List.of("停用");
+
     @Value("${erp.purchase.quotation.include-partly-bought:true}")
     boolean includePartlyBought = true;
 
@@ -128,9 +137,12 @@ public class QuotationService {
         if (rows == null) {
             throw new QuotationException(404, "quotation.error.orderNotFound", orderNo.strip());
         }
+        CalculateRequest req = request == null ? new CalculateRequest(null, null, null, null) : request;
+        String bomSource = bomSource(req.bomSource());
         List<BomLineRow> bomLines;
         List<PriceRow> prices;
         List<String> notes = new ArrayList<>();
+        List<BomDifference> differences;
         try {
             List<String> lineIds = rows.stream().map(OrderLineRow::lineId).filter(Objects::nonNull).toList();
             bomLines = reader.bomLines(orderNo.strip(), lineIds);
@@ -146,6 +158,9 @@ public class QuotationService {
                         diagnose(reader, orderNo.strip(), lineIds));
             }
             bomLines = withPackagingFallback(reader, orderNo.strip(), rows, bomLines, notes);
+            BomChoice choice = withStandardBom(reader, rows, bomLines, bomSource, notes);
+            bomLines = choice.rows();
+            differences = choice.differences();
             Set<String> materials = new LinkedHashSet<>();
             for (BomLineRow b : bomLines) {
                 if ((b.leaf() || b.processing()) && b.materialCode() != null) {
@@ -157,7 +172,6 @@ public class QuotationService {
             log.warn("Quotation: reading the old ERP failed for order {}", orderNo, e);
             throw new QuotationException(502, "quotation.error.legacyRead");
         }
-        CalculateRequest req = request == null ? new CalculateRequest(null, null, null, null) : request;
         checkManualPrices(req.manualPrices());
         if (req.marginRate() != null) {
             QuotationSettingsService.checkRate(req.marginRate());
@@ -168,7 +182,142 @@ public class QuotationService {
         return QuotationCalculator.calculate(new QuotationCalculator.Input(summary(rows), lines(rows), bomLines,
                 prices, effective, req.selections(), req.marginRate(), packagingClassPrefixes,
                 LocalDateTime.now(clock.withZone(ZoneId.of(zone))), I18n.currentLocale(), req.manualPrices(),
-                notes));
+                notes)).withBom(bomSource, differences);
+    }
+
+    /** ORDER (default) or STANDARD; anything else is refused. */
+    static String bomSource(String value) {
+        if (value == null || value.isBlank() || BOM_SOURCE_ORDER.equalsIgnoreCase(value.strip())) {
+            return BOM_SOURCE_ORDER;
+        }
+        if (BOM_SOURCE_STANDARD.equalsIgnoreCase(value.strip())) {
+            return BOM_SOURCE_STANDARD;
+        }
+        throw new QuotationException(400, "quotation.error.bomSource");
+    }
+
+    /** The BOM rows to price and the differences between the order BOM and the standard BOM. */
+    record BomChoice(List<BomLineRow> rows, List<BomDifference> differences) {
+    }
+
+    /**
+     * Compares the product part of each order line's order BOM with the
+     * standard BOM of its product (decided 2026-12-08: the quotation follows
+     * the order BOM, flags every difference and can switch to the standard
+     * BOM). With {@code source} STANDARD the order BOM's product rows of each
+     * line that has a standard BOM are replaced by the standard BOM's; the
+     * packaging rows always stay. Adds notes for: differences, lines without a
+     * standard BOM, bought parts with sub-lines that are left unpriced, and
+     * discontinued parts in the BOM that is priced.
+     */
+    BomChoice withStandardBom(LegacyQuotationReader reader, List<OrderLineRow> rows, List<BomLineRow> bomLines,
+            String source, List<String> notes) {
+        Locale locale = I18n.currentLocale();
+        boolean standard = BOM_SOURCE_STANDARD.equals(source);
+        Map<String, List<BomLineRow>> standardByProduct = new HashMap<>();
+        List<BomDifference> differences = new ArrayList<>();
+        List<BomLineRow> out = new ArrayList<>();
+        Set<String> replaced = new HashSet<>();
+        List<String> withoutStandard = new ArrayList<>();
+        boolean readFailed = false;
+        for (OrderLineRow line : rows) {
+            if (line.lineId() == null || line.productCode() == null) {
+                continue;
+            }
+            List<BomLineRow> std = standardByProduct.get(line.productCode());
+            if (std == null && !readFailed) {
+                try {
+                    std = reader.partBomLines(line.productCode()).stream()
+                            .filter(b -> !"PACKAGING".equalsIgnoreCase(b.bomKind())
+                                    && !"PKPRODBOM".equalsIgnoreCase(b.bomCode()))
+                            .toList();
+                } catch (RuntimeException e) {
+                    log.warn("Quotation: reading the standard BOM of {} failed", line.productCode(), e);
+                    readFailed = true;
+                    std = null;
+                }
+                if (std != null) {
+                    standardByProduct.put(line.productCode(), std);
+                }
+            }
+            if (std == null || std.isEmpty()) {
+                if (!readFailed && !withoutStandard.contains(line.productCode())) {
+                    withoutStandard.add(line.productCode());
+                }
+                continue;
+            }
+            List<BomLineRow> orderProduct = bomLines.stream()
+                    .filter(b -> line.lineId().equals(b.lineId()) && isProductRow(b)).toList();
+            List<BomLineRow> lineStandard = std.stream().map(b -> b.relocate("PRODUCT", line.lineId(),
+                    line.productCode(), line.qty(), "S" + line.lineId() + "/")).toList();
+            if (!orderProduct.isEmpty()) {
+                differences.addAll(BomComparison.compare(line.lineId(), line.productCode(), orderProduct,
+                        lineStandard));
+            }
+            if (standard) {
+                replaced.add(line.lineId());
+                out.addAll(lineStandard);
+            }
+        }
+        List<BomLineRow> priced = new ArrayList<>();
+        for (BomLineRow b : bomLines) {
+            if (!(replaced.contains(b.lineId()) && isProductRow(b))) {
+                priced.add(b);
+            }
+        }
+        priced.addAll(out);
+        if (!replaced.isEmpty()) {
+            notes.add(I18n.t(locale, "quotation.warn.standardBom"));
+        }
+        if (readFailed) {
+            notes.add(I18n.t(locale, "quotation.warn.standardBomUnavailable"));
+        } else if (!withoutStandard.isEmpty()) {
+            notes.add(I18n.t(locale, "quotation.warn.noStandardBom", String.join(", ", withoutStandard)));
+        }
+        if (!differences.isEmpty()) {
+            notes.add(I18n.t(locale, standard ? "quotation.warn.bomDiffersStandard" : "quotation.warn.bomDiffers",
+                    String.valueOf(differences.size())));
+        }
+        List<String> boughtParents = priced.stream().filter(BomLineRow::boughtParent).map(BomLineRow::materialCode)
+                .filter(Objects::nonNull).distinct().toList();
+        if (!boughtParents.isEmpty()) {
+            notes.add(I18n.t(locale, "quotation.warn.boughtParent", String.join(", ", boughtParents)));
+        }
+        List<String> discontinued = priced.stream().filter(this::discontinued)
+                .map(b -> b.materialCode() + (b.materialName() == null ? "" : " " + b.materialName()))
+                .distinct().toList();
+        if (!discontinued.isEmpty()) {
+            notes.add(I18n.t(locale, "quotation.warn.discontinued", String.join(", ", discontinued)));
+        }
+        if (standard) {
+            // Keep the order lines in order: rows of line 1 (product, then packaging), line 2, ...
+            Map<String, Integer> lineOrder = new HashMap<>();
+            for (int i = 0; i < rows.size(); i++) {
+                lineOrder.putIfAbsent(rows.get(i).lineId(), i);
+            }
+            List<BomLineRow> sorted = new ArrayList<>(priced);
+            sorted.sort(Comparator.comparing((BomLineRow b) -> lineOrder.getOrDefault(b.lineId(), Integer.MAX_VALUE))
+                    .thenComparing(b -> isProductRow(b) ? 0 : 1));
+            priced = sorted;
+        }
+        return new BomChoice(priced, differences);
+    }
+
+    /** Rows of the product BOM (order BOM ORDBOM2 or standard PRODBOM), not of a packaging BOM. */
+    private static boolean isProductRow(BomLineRow b) {
+        return !"PACKAGING".equalsIgnoreCase(b.bomKind());
+    }
+
+    private boolean discontinued(BomLineRow b) {
+        if (b.materialName() == null) {
+            return false;
+        }
+        for (String m : discontinuedMarkers) {
+            if (m != null && !m.isBlank() && b.materialName().contains(m.strip())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
