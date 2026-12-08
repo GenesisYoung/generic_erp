@@ -97,9 +97,18 @@ public final class QuotationViews {
      */
     public record SupplierPrice(String key, String source, String supplierCode, String supplierName,
             BigDecimal price, BigDecimal taxRate, String currency, LocalDate validFrom, LocalDate validTo,
-            LocalDate purchaseDate, String poNo) {
+            LocalDate purchaseDate, String poNo, String orderNo) {
 
         public static final String LAST_PURCHASE_KEY = "LAST_PURCHASE";
+        public static final String ORDER_HISTORY_KEY = "ORDER_HISTORY";
+
+        /** Without a sales order no. (only ORDER_HISTORY prices have one). */
+        public SupplierPrice(String key, String source, String supplierCode, String supplierName, BigDecimal price,
+                BigDecimal taxRate, String currency, LocalDate validFrom, LocalDate validTo, LocalDate purchaseDate,
+                String poNo) {
+            this(key, source, supplierCode, supplierName, price, taxRate, currency, validFrom, validTo, purchaseDate,
+                    poNo, null);
+        }
 
         /** A purchase strategy price. */
         public static SupplierPrice strategy(String supplierCode, String supplierName, BigDecimal price,
@@ -110,6 +119,12 @@ public final class QuotationViews {
     }
 
     public static final String PRICE_SOURCE_LAST_PURCHASE = "LAST_PURCHASE";
+    /**
+     * Price verification: the price paid on a purchase order line bought for
+     * an earlier sales order of the same part ({@code orderNo}), newest order
+     * first. Comes before LAST_PURCHASE (decided 2026-12-08).
+     */
+    public static final String PRICE_SOURCE_ORDER_HISTORY = "ORDER_HISTORY";
     public static final String PRICE_SOURCE_STRATEGY = "STRATEGY";
     /** Unit price typed in by the purchaser ({@link CalculateRequest#manualPrices}). */
     public static final String PRICE_SOURCE_MANUAL = "MANUAL";
@@ -121,7 +136,9 @@ public final class QuotationViews {
      * the purchaser the last purchase price is used, and the cheapest strategy
      * price only when there is none. {@code priceSource} says which one the
      * line uses (LAST_PURCHASE / STRATEGY / MANUAL, null without a price);
-     * {@code lastPurchaseDate} is set when it is LAST_PURCHASE.
+     * {@code lastPurchaseDate} / {@code lastPurchaseNo} are set when it is
+     * LAST_PURCHASE or ORDER_HISTORY; {@code historyOrderNo} (the earlier sales
+     * order) only for ORDER_HISTORY.
      * {@code cheapestPrice} is the cheapest strategy price. {@code priceCheck}:
      * OK, HIGH, LOW (selected price outside the band around a SECOND price:
      * the cheapest strategy price when the line uses the last purchase price,
@@ -140,7 +157,7 @@ public final class QuotationViews {
             String selectedKey, String selectedSupplierCode, String selectedSupplierName, BigDecimal unitPrice,
             BigDecimal amount, BigDecimal cheapestPrice, BigDecimal basePrice, String priceCheck,
             String priceSource, LocalDate lastPurchaseDate, String lastPurchaseNo, String itemType,
-            BigDecimal unitTotalPrice) {
+            BigDecimal unitTotalPrice, String historyOrderNo) {
     }
 
     /** {@code amount} = {@code baseAmount} x {@code ratePercent} / 100. */

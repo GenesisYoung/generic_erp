@@ -153,7 +153,25 @@ public class JdbcLegacyQuotationReader implements LegacyQuotationReader {
             blankToNull(str(rs, "line_key")), blankToNull(str(rs, "parent_key")), lastPurchase(rs),
             hasColumn(rs, "processing") && rs.getInt("processing") != 0,
             hasColumn(rs, "fallback_from") ? blankToNull(str(rs, "fallback_from")) : null,
-            hasColumn(rs, "bought_parent") && rs.getInt("bought_parent") != 0);
+            hasColumn(rs, "bought_parent") && rs.getInt("bought_parent") != 0, orderHistory(rs));
+
+    /** The hist_* columns (standard BOM of price verification); null when left out or never bought for an order. */
+    private static LegacyQuotationReader.OrderHistory orderHistory(ResultSet rs) throws SQLException {
+        if (!hasColumn(rs, "hist_price")) {
+            return null;
+        }
+        BigDecimal price = num(rs, "hist_price");
+        if (price == null || price.signum() <= 0) {
+            return null;
+        }
+        return new LegacyQuotationReader.OrderHistory(price, blankToNull(str(rs, "hist_supplier_code")),
+                hasColumn(rs, "hist_supplier_name") ? blankToNull(str(rs, "hist_supplier_name")) : null,
+                hasColumn(rs, "hist_purchase_date") ? date(rs, "hist_purchase_date") : null,
+                hasColumn(rs, "hist_po_no") ? blankToNull(str(rs, "hist_po_no")) : null,
+                hasColumn(rs, "hist_order_no") ? blankToNull(str(rs, "hist_order_no")) : null,
+                hasColumn(rs, "hist_tax_rate") ? num(rs, "hist_tax_rate") : null,
+                hasColumn(rs, "hist_currency") ? blankToNull(str(rs, "hist_currency")) : null);
+    }
 
     private static Map<String, Object> bomParams(String orderNo, Collection<String> lineIds) {
         return Map.of("orderNo", orderNo == null ? "" : orderNo, "lineIds", List.copyOf(new LinkedHashSet<>(lineIds)));

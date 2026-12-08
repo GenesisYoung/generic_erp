@@ -119,6 +119,37 @@ class PriceVerificationServiceTest {
     }
 
     @Test
+    void aPriceFromAnEarlierOrderOfThePartComesFirst() {
+        when(reader.partsSupported()).thenReturn(true);
+        when(reader.parts(eq("F1"), eq("ALL"), anyInt())).thenReturn(List.of(partRow("F1", false)));
+        LastPurchase last = new LastPurchase("S9", "Last supplier", LocalDate.of(2026, 11, 20), "P26-9", null,
+                "RMB");
+        LegacyQuotationReader.OrderHistory hist = new LegacyQuotationReader.OrderHistory(new BigDecimal("1.80"),
+                "S7", "Order supplier", LocalDate.of(2026, 10, 5), "P26-3", "26398-W1", null, "RMB");
+        BomLineRow m1 = bom("M1", "202", "2", true, "P1", null, last);
+        when(reader.partBomLines("F1")).thenReturn(List.of(new BomLineRow(m1.bomKind(), m1.bomCode(), m1.lineId(),
+                m1.productCode(), m1.orderQty(), m1.lineNo(), m1.level(), m1.materialCode(), m1.materialName(),
+                m1.spec(), m1.unit(), m1.materialClass(), m1.qtyPerUnit(), true, m1.basePrice(), m1.lineKey(),
+                m1.parentKey(), last, false, null, false, hist)));
+        when(reader.prices(any())).thenReturn(List.of());
+
+        Item i = service(reader).prices("F1", null).productItems().get(0);
+        assertEquals("ORDER_HISTORY", i.priceSource());
+        assertEquals("26398-W1", i.historyOrderNo());
+        assertEquals("P26-3", i.lastPurchaseNo());
+        assertEquals(LocalDate.of(2026, 10, 5), i.lastPurchaseDate());
+        assertEquals(0, new BigDecimal("1.80").compareTo(i.unitPrice()));
+        assertEquals(List.of("ORDER_HISTORY", "LAST_PURCHASE"), i.suppliers().stream().map(o -> o.key()).toList());
+        assertEquals("OK", i.priceCheck(), "1.80 vs last purchase 2.00 is within 80-120%");
+
+        // The purchaser can still pick the last purchase price.
+        Item picked = service(reader).prices("F1", new VerifyRequest(Map.of("M1", "LAST_PURCHASE"), null))
+                .productItems().get(0);
+        assertEquals("LAST_PURCHASE", picked.priceSource());
+        assertNull(picked.historyOrderNo());
+    }
+
+    @Test
     void choicesAndTypedPricesAreApplied() {
         when(reader.partsSupported()).thenReturn(true);
         when(reader.parts(eq("F1"), eq("ALL"), anyInt())).thenReturn(List.of());

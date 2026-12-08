@@ -115,7 +115,17 @@ public interface LegacyQuotationReader {
             Integer lineNo, Integer level, String materialCode, String materialName, String spec, String unit,
             String materialClass, BigDecimal qtyPerUnit, boolean leaf, BigDecimal basePrice, String lineKey,
             String parentKey, LastPurchase lastPurchase, boolean processing, String fallbackFrom,
-            boolean boughtParent) {
+            boolean boughtParent, OrderHistory orderHistory) {
+
+        public BomLineRow(String bomKind, String bomCode, String lineId, String productCode, BigDecimal orderQty,
+                Integer lineNo, Integer level, String materialCode, String materialName, String spec, String unit,
+                String materialClass, BigDecimal qtyPerUnit, boolean leaf, BigDecimal basePrice, String lineKey,
+                String parentKey, LastPurchase lastPurchase, boolean processing, String fallbackFrom,
+                boolean boughtParent) {
+            this(bomKind, bomCode, lineId, productCode, orderQty, lineNo, level, materialCode, materialName, spec,
+                    unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, lastPurchase, processing,
+                    fallbackFrom, boughtParent, null);
+        }
 
         public BomLineRow(String bomKind, String bomCode, String lineId, String productCode, BigDecimal orderQty,
                 Integer lineNo, Integer level, String materialCode, String materialName, String spec, String unit,
@@ -132,7 +142,8 @@ public interface LegacyQuotationReader {
             return new BomLineRow(newBomKind, bomCode, newLineId, newProductCode, newOrderQty, lineNo, level,
                     materialCode, materialName, spec, unit, materialClass, qtyPerUnit, leaf, basePrice,
                     lineKey == null ? null : keyPrefix + lineKey, parentKey == null ? null : keyPrefix + parentKey,
-                    lastPurchase, processing, fallbackFrom, boughtParent);
+                    // The part's own order history is for price verification only, not for a quotation.
+                    lastPurchase, processing, fallbackFrom, boughtParent, null);
         }
 
         /**
@@ -165,6 +176,15 @@ public interface LegacyQuotationReader {
                     unit, materialClass, qtyPerUnit, leaf, basePrice, lineKey, parentKey, lastPurchase, false, null,
                     false);
         }
+    }
+
+    /**
+     * Price verification: the price INCLUDING tax of the newest purchase order
+     * line bought for an earlier sales order ({@code orderNo}) of the part
+     * being checked, with its supplier, PO date and PO no.
+     */
+    record OrderHistory(BigDecimal price, String supplierCode, String supplierName, LocalDate date, String poNo,
+            String orderNo, BigDecimal taxRate, String currency) {
     }
 
     /** The most recent purchase order line of a material: supplier, date, PO no., tax rate %, currency. */
