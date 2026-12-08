@@ -413,4 +413,18 @@ class QuotationCalculatorTest {
         assertNull(p.lines().get(2).totalPrice(), "no priced material");
         assertNull(p.lines().get(2).unitPrice());
     }
+
+    @Test
+    void assemblyAsAPercentageOfTheMaterialCost() {
+        Settings s = defaults();
+        List<Fee> fees = s.fees().stream().map(f -> f.code().equals("ASSEMBLY")
+                ? new Fee("ASSEMBLY", "MATERIAL", bd("2.5"), true) : f).toList();
+        Plan p = calc("100", Map.of(), new Settings(fees, s.marginTiers(), s.priceCheckLow(), s.priceCheckHigh()),
+                null);
+        FeeAmount a = p.units().get(0).fees().stream().filter(f -> f.code().equals("ASSEMBLY")).findFirst()
+                .orElseThrow();
+        assertEquals(bd("5.5000"), a.baseAmount());
+        assertEquals(bd("0.1375"), a.amount(), "2.5% of 5.50 instead of 2.20 per unit");
+        assertEquals(bd("6.9795"), p.units().get(0).costBeforeProfit());
+    }
 }

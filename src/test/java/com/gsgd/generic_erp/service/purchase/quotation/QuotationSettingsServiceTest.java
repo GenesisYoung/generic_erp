@@ -90,4 +90,36 @@ class QuotationSettingsServiceTest {
         assertEquals("MATERIAL", loading.base(), "the base is not changed per quotation");
         assertEquals(false, loading.enabled());
     }
+
+    @Test
+    void assemblyFeeIsEitherAPercentageOrAFixedAmount() {
+        List<MarginTier> tiers = List.of(new MarginTier(BigDecimal.ZERO, BigDecimal.TEN));
+        // Old version: 2.5% of the material cost.
+        service.update(new Settings(List.of(new Fee("ASSEMBLY", "MATERIAL", new BigDecimal("2.5"), true)), tiers,
+                null, null), 1L);
+        assertThrows(QuotationException.class, () -> service.update(new Settings(
+                List.of(new Fee("ASSEMBLY", "PRICE", BigDecimal.ONE, true)), tiers, null, null), 1L));
+        assertThrows(QuotationException.class, () -> service.update(new Settings(
+                List.of(new Fee("ASSEMBLY", "MATERIAL", new BigDecimal("150"), true)), tiers, null, null), 1L),
+                "a percentage stays within 0-100");
+        assertThrows(QuotationException.class, () -> service.update(new Settings(
+                List.of(new Fee("TAX", "FIXED", BigDecimal.ONE, true)), tiers, null, null), 1L),
+                "only the assembly fee can be a fixed amount");
+    }
+
+    @Test
+    void assemblyVersionCanBeChosenPerQuotation() {
+        when(repo.findAllByOrderByKindAscSortOrderAscIdAsc()).thenReturn(List.of());
+        List<Fee> saved = service.settings().fees();
+        List<Fee> out = service.withOverrides(saved, List.of(
+                new Fee("ASSEMBLY", "MATERIAL", new BigDecimal("2.5"), true),
+                new Fee("TAX", "PRICE", new BigDecimal("6"), true)));
+        Fee assembly = out.stream().filter(f -> f.code().equals("ASSEMBLY")).findFirst().orElseThrow();
+        assertEquals("MATERIAL", assembly.base());
+        assertEquals(new BigDecimal("2.5"), assembly.ratePercent());
+        Fee tax = out.stream().filter(f -> f.code().equals("TAX")).findFirst().orElseThrow();
+        assertEquals("MATERIAL", tax.base(), "other fees keep their saved base");
+        assertThrows(QuotationException.class, () -> service.withOverrides(saved,
+                List.of(new Fee("ASSEMBLY", "COST", BigDecimal.ONE, true))));
+    }
 }
